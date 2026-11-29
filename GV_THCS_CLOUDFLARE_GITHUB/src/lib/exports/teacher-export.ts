@@ -2,6 +2,7 @@ import ExcelJS from "exceljs";
 import { toast } from "sonner";
 import type { SchoolLevel } from "@school/shared";
 import type { DocumentData } from "firebase/firestore";
+import { teacherDepartmentIds as getTeacherDepartmentIds } from "@/lib/teaching-assignments";
 
 type TeacherRow = DocumentData & { id: string };
 type CatalogRow = DocumentData & { id: string };
@@ -546,7 +547,8 @@ export async function exportTeachersToExcel(
   teachersList.forEach((teacher, idx) => {
     const homeroomClasses = getTeacherHomeroomClassNames(teacher.id, classesList);
     const subjectNames = getTeacherSubjectNames(teacher, subjectsList);
-    const departmentName = getDepartmentName(teacher.departmentId);
+    const allDeptNames = getTeacherDepartmentIds(teacher).map((id) => getDepartmentName(id)).filter(Boolean);
+    const departmentName = allDeptNames.join(", ");
     const levels = normalizeSchoolLevels(teacher.schoolLevels);
     const levelText = levels.length === 2 ? "Tiểu học + THCS" : levels[0] === "primary" ? "Tiểu học" : "THCS";
     const pos = getTeacherPositionTitle(teacher, homeroomClasses, subjectNames);
@@ -642,7 +644,8 @@ export function exportTeachersToXml(
   function teacherToXml(teacher: TeacherRow, index: number): string {
     const homeroomClasses = getTeacherHomeroomClassNames(teacher.id, classesList);
     const subjectNames = getTeacherSubjectNames(teacher, subjectsList);
-    const departmentName = getDepartmentName(teacher.departmentId);
+    const allDeptNames = getTeacherDepartmentIds(teacher).map((id) => getDepartmentName(id)).filter(Boolean);
+    const departmentName = allDeptNames.join(", ");
     const levels = normalizeSchoolLevels(teacher.schoolLevels);
     const levelText = levels.length === 2 ? "Tiểu học + THCS" : levels[0] === "primary" ? "Tiểu học" : "THCS";
     const pos = getTeacherPositionTitle(teacher, homeroomClasses, subjectNames);
@@ -774,7 +777,8 @@ export async function exportTeachersChuyenMonToExcel(
       .join("; ") || "Toàn khối";
     const levels = normalizeSchoolLevels(teacher.schoolLevels);
     const levelText = levels.length === 2 ? "Tiểu học + THCS" : levels[0] === "primary" ? "Tiểu học" : "THCS";
-    const departmentName = getDepartmentName(teacher.departmentId);
+    const allDeptNames = getTeacherDepartmentIds(teacher).map((id) => getDepartmentName(id)).filter(Boolean);
+    const departmentName = allDeptNames.length > 0 ? allDeptNames.join(", ") : "—";
 
     const values = [
       idx + 1,

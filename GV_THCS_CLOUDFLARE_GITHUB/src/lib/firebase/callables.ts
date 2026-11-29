@@ -43,7 +43,7 @@ function callable<TInput, TOutput>(name: string) {
 
 const createTeacherAccountCallable = callable<
   {
-    teacher: TeacherInput & { homeroomDepartmentId?: string };
+    teacher: TeacherInput & { homeroomDepartmentId?: string; secondaryDepartmentIds?: string[] };
     password?: string;
     role?: Role;
     bghPosition?: "hieutruong" | "phohieutruong";

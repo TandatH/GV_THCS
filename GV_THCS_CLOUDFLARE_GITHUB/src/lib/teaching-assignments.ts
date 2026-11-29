@@ -22,6 +22,23 @@ export function teacherSubjectIds(row: DataRow | null | undefined): string[] {
   return textValue(row.subjectIds).split(",").map((value) => value.trim()).filter(Boolean);
 }
 
+export function teacherSecondaryDepartmentIds(row: DataRow | null | undefined): string[] {
+  if (!row) return [];
+  const primary = textValue(row.departmentId);
+  const raw = Array.isArray(row.secondaryDepartmentIds)
+    ? row.secondaryDepartmentIds.map((item) => textValue(item)).filter(Boolean)
+    : textValue(row.secondaryDepartmentIds).split(",").map((item) => item.trim()).filter(Boolean);
+  return [...new Set(raw.filter((id) => id && id !== primary))];
+}
+
+export function teacherDepartmentIds(row: DataRow | null | undefined): string[] {
+  if (!row) return [];
+  const primary = textValue(row.departmentId);
+  const secondary = teacherSecondaryDepartmentIds(row);
+  const homeroom = textValue(row.homeroomDepartmentId);
+  return [...new Set([primary, ...secondary, homeroom].filter(Boolean))];
+}
+
 export function teachingAssignments(row: DataRow | null | undefined): TeachingAssignment[] {
   if (!row || !Array.isArray(row.teachingAssignments)) return [];
   return row.teachingAssignments.flatMap((item) => {
