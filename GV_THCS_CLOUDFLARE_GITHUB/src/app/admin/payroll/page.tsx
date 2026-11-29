@@ -551,13 +551,18 @@ export default function AdminPayrollPage() {
 
   // Top 4 KPI Decision Cards Metrics
   const payrollKpiMetrics = useMemo(() => summarizePayrollRows(filteredSummaryRows), [filteredSummaryRows]);
+  const filteredTeacherIdSet = useMemo(() => new Set(filteredSummaryRows.map((row) => row.teacherId)), [filteredSummaryRows]);
+  const excelScopedSchedules = useMemo(
+    () => monthProcessedSchedules.filter((item) => filteredTeacherIdSet.has(item.effectiveTeacherId)),
+    [filteredTeacherIdSet, monthProcessedSchedules],
+  );
 
   // Filtered schedules for Timesheet tab
   const filteredProcessedSchedules = useMemo(() => {
     const keyword = search.trim().toLocaleLowerCase("vi");
 
     return monthProcessedSchedules.filter((item) => {
-      if (schoolLevelFilter !== "ALL" && item.schoolLevel !== schoolLevelFilter) {
+      if (schoolLevelFilter === "BOTH" ? !filteredTeacherIdSet.has(item.effectiveTeacherId) : (schoolLevelFilter !== "ALL" && item.schoolLevel !== schoolLevelFilter)) {
         return false;
       }
       if (departmentFilter !== "all") {
@@ -608,6 +613,7 @@ export default function AdminPayrollPage() {
     selectedTeacherId,
     statusFilter,
     teacherById,
+    filteredTeacherIdSet,
     teacherTypeFilter,
   ]);
 
@@ -1135,7 +1141,7 @@ export default function AdminPayrollPage() {
       const fileName = await exportPayrollAttendanceExcel({
         selectedMonth,
         summaryRows: filteredSummaryRows,
-        schedules: filteredProcessedSchedules,
+        schedules: excelScopedSchedules,
         schoolLevelFilter,
         departmentName: selectedDept?.name,
         teacherTypeName:
@@ -1170,6 +1176,7 @@ export default function AdminPayrollPage() {
       row.substituteCount,
       row.absentCount,
       row.overtimePeriods,
+      row.examSupervisionAmount ?? 0,
       row.adjustmentAmount,
       row.adjustmentReason,
       row.totalAmount,
@@ -1189,6 +1196,7 @@ export default function AdminPayrollPage() {
       "Dạy thay (+)",
       "Báo vắng (-)",
       "Tiết phụ trội",
+      "Thù lao coi thi (VND)",
       "Điều chỉnh (+/- VND)",
       "Lý do điều chỉnh",
       "Tổng thù lao/Lương (VND)",
