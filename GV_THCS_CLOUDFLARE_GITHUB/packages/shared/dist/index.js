@@ -33,6 +33,7 @@ export const teacherSchema = z.object({
     bankName: z.string().trim().max(100).optional().default(""),
     departmentId: z.string().trim().min(1, "Vui lòng chọn bộ môn"),
     homeroomDepartmentId: z.string().trim().optional().default(""),
+    secondaryDepartmentIds: z.array(z.string().trim().min(1)).max(20).optional().default([]),
     subjectIds: z.array(z.string()).min(1, "Chọn ít nhất một môn"),
     schoolLevels: z.array(schoolLevelSchema).min(1, "Chọn ít nhất một cấp học").max(2).default(["secondary"]),
     teachingRole: teachingRoleSchema.default("bo_mon"),

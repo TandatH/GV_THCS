@@ -72,6 +72,7 @@ export declare const teacherSchema: z.ZodObject<{
     bankName: z.ZodDefault<z.ZodOptional<z.ZodString>>;
     departmentId: z.ZodString;
     homeroomDepartmentId: z.ZodDefault<z.ZodOptional<z.ZodString>>;
+    secondaryDepartmentIds: z.ZodDefault<z.ZodOptional<z.ZodArray<z.ZodString>>>;
     subjectIds: z.ZodArray<z.ZodString>;
     schoolLevels: z.ZodDefault<z.ZodArray<z.ZodEnum<{
         primary: "primary";
