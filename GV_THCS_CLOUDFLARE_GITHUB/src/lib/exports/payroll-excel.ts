@@ -206,6 +206,18 @@ export interface TeacherAttendanceBreakdown {
   substituteDetails: string;
 }
 
+export function isPayableSchedule(s: ScheduleWithMeta): boolean {
+  return s.effectiveStatus === "confirmed" || s.effectiveStatus === "adjusted";
+}
+
+export function payablePeriodCount(s: ScheduleWithMeta): number {
+  if (!isPayableSchedule(s)) return 0;
+  if (typeof s.attendance?.payablePeriods === "number") {
+    return Math.max(0, s.attendance.payablePeriods);
+  }
+  return s.periodCountNum || 1;
+}
+
 export function calculateTeacherAttendanceBreakdown(
   teacherId: string,
   schedules: ScheduleWithMeta[]
@@ -213,7 +225,7 @@ export function calculateTeacherAttendanceBreakdown(
   const teacherSchedules = schedules.filter(
     (s) =>
       s.effectiveTeacherId === teacherId &&
-      s.effectiveStatus !== "absent"
+      isPayableSchedule(s)
   );
 
   const primaryDatesSet = new Set<string>();
@@ -229,6 +241,9 @@ export function calculateTeacherAttendanceBreakdown(
   let secondarySubstitutePeriods = 0;
 
   for (const s of teacherSchedules) {
+    const count = payablePeriodCount(s);
+    if (count <= 0) continue;
+
     if (s.calculatedDate) {
       allDatesSet.add(s.calculatedDate);
       if (s.schoolLevel === "PRIMARY") {
@@ -239,7 +254,6 @@ export function calculateTeacherAttendanceBreakdown(
     }
 
     const isSHL = isHomeroomSubject(s.resolvedSubjectName, s.subjectCode, s.subjectId);
-    const count = s.periodCountNum || 1;
 
     if (s.schoolLevel === "PRIMARY") {
       if (isSHL) {
@@ -294,10 +308,12 @@ export function calculateTeacherAttendanceBreakdown(
     const sMap = new Map<string, { periods: number; dates: Set<string> }>();
 
     for (const sub of subSchedules) {
+      const subPeriods = payablePeriodCount(sub);
+      if (subPeriods <= 0) continue;
       const origName = sub.originalTeacherName || sub.resolvedTeacherName || "GV khác";
       const targetMap = sub.schoolLevel === "PRIMARY" ? pMap : sMap;
       const existing = targetMap.get(origName) || { periods: 0, dates: new Set<string>() };
-      existing.periods += sub.periodCountNum || 1;
+      existing.periods += subPeriods;
       if (sub.formattedDate) existing.dates.add(sub.formattedDate.slice(0, 5));
       targetMap.set(origName, existing);
     }
@@ -356,7 +372,7 @@ export function buildTeacherSummaryWorksheet(
   const [yearStr, monthStr] = selectedMonth.split("-");
   const monthText = `Tháng ${monthStr || selectedMonth}/${yearStr || ""}`;
 
-  // 25 Cột thông tin chi tiết - Tách bạch rõ ràng Cấp 1, Cấp 2 và Tổng thực dạy
+  // 26 Cột thông tin chi tiết - Tách bạch rõ ràng Cấp 1, Cấp 2 và Tổng thực dạy
   const headers = [
     "STT",
     "Mã GV",
@@ -384,6 +400,7 @@ export function buildTeacherSummaryWorksheet(
     "Tiết báo vắng (-)",
     "Đơn giá C1 (VNĐ)",
     "Đơn giá C2 (VNĐ)",
+    "Thù lao coi thi (VNĐ)",
     "Điều chỉnh (VNĐ)",
     "Tổng thù lao / Lương (VNĐ)",
     "Trạng thái",
@@ -503,6 +520,7 @@ export function buildTeacherSummaryWorksheet(
         row.absentCount,
         row.primaryRate || 0,
         row.secondaryRate || 0,
+        row.examSupervisionAmount || 0,
         row.adjustmentAmount || 0,
         row.totalAmount || 0,
         payrollStatusLabelVi(row.status),
@@ -515,7 +533,7 @@ export function buildTeacherSummaryWorksheet(
         cell.border = thinBorder;
 
         // Căn lề
-        if ([0, 1, 3, 5, 6, 24].includes(idx)) {
+        if ([0, 1, 3, 5, 6, 25].includes(idx)) {
           cell.alignment = { vertical: "middle", horizontal: "center" };
         } else if ([2, 4, 7, 18].includes(idx)) {
           cell.alignment = { vertical: "middle", horizontal: "left" };
@@ -525,7 +543,7 @@ export function buildTeacherSummaryWorksheet(
         }
 
         // Định dạng số tiền
-        if ([20, 21, 22, 23].includes(idx)) {
+        if ([20, 21, 22, 23, 24].includes(idx)) {
           cell.numFmt = "#,##0";
         }
 
@@ -582,13 +600,13 @@ export function buildTeacherSummaryWorksheet(
         fgColor: { argb: "FFE2E8F0" },
       };
 
-      // Các cột tính tổng: số ngày (7), các cột tiết (9..17), dạy thay (18), vắng (20), điều chỉnh (23), lương (24)
-      if (c === 7 || (c >= 9 && c <= 17) || c === 18 || c === 20 || c === 23 || c === 24) {
+      // Các cột tính tổng: số ngày (7), các cột tiết (9..17), dạy thay (18), vắng (20), coi thi (23), điều chỉnh (24), lương (25)
+      if (c === 7 || (c >= 9 && c <= 17) || c === 18 || c === 20 || c === 23 || c === 24 || c === 25) {
         const colLetter = getColumnLetter(c);
         cell.value = { formula: `SUM(${colLetter}${startDataRow}:${colLetter}${endDataRow})` };
         cell.font = { name: FONT_NAME, size: 9.5, bold: true };
         cell.alignment = { vertical: "middle", horizontal: "right" };
-        if ([23, 24].includes(c)) cell.numFmt = "#,##0";
+        if ([23, 24, 25].includes(c)) cell.numFmt = "#,##0";
       }
     }
     currentRowIdx++;
@@ -617,22 +635,24 @@ export function buildTeacherSummaryWorksheet(
     cell.border = subtotalBorder;
     cell.font = { name: FONT_NAME, size: 10, bold: true, color: { argb: "FFFFFFFF" } };
 
-    if (c === 7 || (c >= 9 && c <= 17) || c === 18 || c === 20 || c === 23 || c === 24) {
+    if (c === 7 || (c >= 9 && c <= 17) || c === 18 || c === 20 || c === 23 || c === 24 || c === 25) {
       let sum = 0;
-      if (c === 9) {
+      if (c === 7) {
+        sum = summaryRows.reduce((acc, r) => acc + calculateTeacherAttendanceBreakdown(r.teacherId, schedules).distinctDates.length, 0);
+      } else if (c === 9) {
         sum = summaryRows.reduce((acc, r) => acc + calculateTeacherAttendanceBreakdown(r.teacherId, schedules).primaryAcademicPeriods, 0);
       } else if (c === 10) {
         sum = summaryRows.reduce((acc, r) => acc + calculateTeacherAttendanceBreakdown(r.teacherId, schedules).primaryHomeroomPeriods, 0);
       } else if (c === 11) {
-        sum = summaryRows.reduce((acc, r) => acc + r.primaryActual, 0);
+        sum = summaryRows.reduce((acc, r) => acc + calculateTeacherAttendanceBreakdown(r.teacherId, schedules).primaryTotalPeriods, 0);
       } else if (c === 12) {
         sum = summaryRows.reduce((acc, r) => acc + calculateTeacherAttendanceBreakdown(r.teacherId, schedules).secondaryAcademicPeriods, 0);
       } else if (c === 13) {
         sum = summaryRows.reduce((acc, r) => acc + calculateTeacherAttendanceBreakdown(r.teacherId, schedules).secondaryHomeroomPeriods, 0);
       } else if (c === 14) {
-        sum = summaryRows.reduce((acc, r) => acc + r.secondaryActual, 0);
+        sum = summaryRows.reduce((acc, r) => acc + calculateTeacherAttendanceBreakdown(r.teacherId, schedules).secondaryTotalPeriods, 0);
       } else if (c === 15) {
-        sum = summaryRows.reduce((acc, r) => acc + (r.primaryActual + r.secondaryActual), 0);
+        sum = summaryRows.reduce((acc, r) => acc + calculateTeacherAttendanceBreakdown(r.teacherId, schedules).totalPeriods, 0);
       } else if (c === 16) {
         sum = summaryRows.reduce((acc, r) => acc + calculateTeacherAttendanceBreakdown(r.teacherId, schedules).totalAcademicPeriods, 0);
       } else if (c === 17) {
@@ -642,14 +662,16 @@ export function buildTeacherSummaryWorksheet(
       } else if (c === 20) {
         sum = summaryRows.reduce((acc, r) => acc + (r.absentCount || 0), 0);
       } else if (c === 23) {
-        sum = summaryRows.reduce((acc, r) => acc + (r.adjustmentAmount || 0), 0);
+        sum = summaryRows.reduce((acc, r) => acc + (r.examSupervisionAmount || 0), 0);
       } else if (c === 24) {
+        sum = summaryRows.reduce((acc, r) => acc + (r.adjustmentAmount || 0), 0);
+      } else if (c === 25) {
         sum = summaryRows.reduce((acc, r) => acc + (r.totalAmount || 0), 0);
       }
 
       cell.value = sum;
       cell.alignment = { vertical: "middle", horizontal: "right" };
-      if ([23, 24].includes(c)) cell.numFmt = "#,##0";
+      if ([23, 24, 25].includes(c)) cell.numFmt = "#,##0";
     }
   }
 
@@ -657,8 +679,8 @@ export function buildTeacherSummaryWorksheet(
   const signRowIdx = currentRowIdx + 2;
   const signDateRow = ws.getRow(signRowIdx);
   signDateRow.height = 20;
-  ws.mergeCells(`R${signRowIdx}:Y${signRowIdx}`);
-  const signDateCell = signDateRow.getCell(18);
+  ws.mergeCells(`S${signRowIdx}:Z${signRowIdx}`);
+  const signDateCell = signDateRow.getCell(19);
   const today = new Date();
   signDateCell.value = `Tam Hà, ngày ${today.getDate()} tháng ${today.getMonth() + 1} năm ${today.getFullYear()}`;
   signDateCell.font = { name: FONT_NAME, size: 10, italic: true };
@@ -681,13 +703,13 @@ export function buildTeacherSummaryWorksheet(
   s2.alignment = { vertical: "middle", horizontal: "center" };
 
   // Hiệu trưởng
-  ws.mergeCells(`R${signRowIdx + 1}:Y${signRowIdx + 1}`);
-  const s3 = signTitleRow.getCell(18);
+  ws.mergeCells(`S${signRowIdx + 1}:Z${signRowIdx + 1}`);
+  const s3 = signTitleRow.getCell(19);
   s3.value = "HIỆU TRƯỞNG PHÊ DUYỆT";
   s3.font = { name: FONT_NAME, size: 10, bold: true };
   s3.alignment = { vertical: "middle", horizontal: "center" };
 
-  // Column Widths (25 cột)
+  // Column Widths (26 cột)
   const colWidths = [
     6,  // 1. STT
     10, // 2. Mã GV
@@ -715,9 +737,10 @@ export function buildTeacherSummaryWorksheet(
     13, // 20. Tiết vắng
     15, // 21. Đơn giá C1
     15, // 22. Đơn giá C2
-    16, // 23. Điều chỉnh
-    22, // 24. Tổng lương
-    15, // 25. Trạng thái
+    16, // 23. Coi thi
+    16, // 24. Điều chỉnh
+    22, // 25. Tổng lương
+    15, // 26. Trạng thái
   ];
   colWidths.forEach((w, idx) => {
     ws.getColumn(idx + 1).width = w;
@@ -777,6 +800,7 @@ export function buildDualLevelTeachersWorksheet(
     "Tổng tiết CM",
     "Tổng tiết SHL",
     "Chi tiết dạy thay ai",
+    "Thù lao coi thi (VNĐ)",
     "Điều chỉnh (VNĐ)",
     "Tổng thù lao / Lương (VNĐ)",
     "Trạng thái",
@@ -876,6 +900,7 @@ export function buildDualLevelTeachersWorksheet(
       bd.totalAcademicPeriods,
       bd.totalHomeroomPeriods,
       bd.substituteDetails,
+      row.examSupervisionAmount || 0,
       row.adjustmentAmount || 0,
       row.totalAmount || 0,
       payrollStatusLabelVi(row.status),
@@ -887,7 +912,7 @@ export function buildDualLevelTeachersWorksheet(
       cell.font = { name: FONT_NAME, size: 9 };
       cell.border = thinBorder;
 
-      if ([0, 1, 4, 19, 26].includes(idx)) {
+      if ([0, 1, 4, 19, 27].includes(idx)) {
         cell.alignment = { vertical: "middle", horizontal: "center" };
       } else if ([2, 3, 5, 12, 23].includes(idx)) {
         cell.alignment = { vertical: "middle", horizontal: "left" };
@@ -896,7 +921,7 @@ export function buildDualLevelTeachersWorksheet(
       }
 
       // Định dạng số tiền
-      if ([10, 11, 17, 18, 24, 25].includes(idx)) {
+      if ([10, 11, 17, 18, 24, 25, 26].includes(idx)) {
         cell.numFmt = "#,##0";
       }
 
@@ -949,15 +974,15 @@ export function buildDualLevelTeachersWorksheet(
     cell.border = subtotalBorder;
     cell.font = { name: FONT_NAME, size: 9.5, bold: true, color: { argb: "FFFFFFFF" } };
 
-    if ([7, 8, 9, 10, 12, 14, 15, 16, 17, 19, 21, 22, 23, 24, 26].includes(c)) {
+    if ([7, 8, 9, 10, 12, 14, 15, 16, 17, 19, 21, 22, 23, 25, 26, 27].includes(c)) {
       const colLetter = getColumnLetter(c);
       cell.value = { formula: `SUM(${colLetter}7:${colLetter}${currentRowIdx - 1})` };
       cell.alignment = { vertical: "middle", horizontal: "right" };
-      if ([12, 19, 26].includes(c)) cell.numFmt = "#,##0";
+      if ([12, 19, 25, 26, 27].includes(c)) cell.numFmt = "#,##0";
     }
   }
 
-  // Column Widths (27 cột)
+  // Column Widths (28 cột)
   const colWidths = [
     6,  // 1. STT
     10, // 2. Mã GV
@@ -986,9 +1011,10 @@ export function buildDualLevelTeachersWorksheet(
     13, // 22. Tổng CM
     14, // 23. Tổng SHL
     30, // 24. Chi tiết dạy thay
-    16, // 25. Điều chỉnh
-    22, // 26. Tổng lương
-    14, // 27. Trạng thái
+    16, // 25. Coi thi
+    16, // 26. Điều chỉnh
+    22, // 27. Tổng lương
+    14, // 28. Trạng thái
   ];
   colWidths.forEach((w, idx) => {
     ws.getColumn(idx + 1).width = w;
@@ -1090,7 +1116,7 @@ export function buildDetailByLevelWorksheet(
     row.height = 22;
 
     const isSHL = isHomeroomSubject(item.resolvedSubjectName, item.subjectCode, item.subjectId);
-    const count = item.periodCountNum || 1;
+    const count = payablePeriodCount(item);
     const academicPeriods = isSHL ? 0 : count;
     const homeroomPeriods = isSHL ? count : 0;
 
@@ -1316,7 +1342,7 @@ export function buildSubstitutionTrackingWorksheet(
     row.height = 22;
 
     const isSHL = isHomeroomSubject(item.resolvedSubjectName, item.subjectCode, item.subjectId);
-    const count = item.periodCountNum || 1;
+    const count = payablePeriodCount(item);
     totalSubPeriods += count;
     if (isSHL) totalShlSubPeriods += count;
 
@@ -1463,7 +1489,9 @@ export function buildDailyStatsWorksheet(
   >();
 
   for (const s of schedules) {
-    if (!s.calculatedDate) continue;
+    if (!s.calculatedDate || !isPayableSchedule(s)) continue;
+    const count = payablePeriodCount(s);
+    if (count <= 0) continue;
     const existing = dateMap.get(s.calculatedDate) || {
       formattedDate: s.formattedDate || s.calculatedDate,
       dayName: s.dayName || "",
@@ -1475,7 +1503,6 @@ export function buildDailyStatsWorksheet(
       teachers: new Set<string>(),
     };
 
-    const count = s.periodCountNum || 1;
     if (s.schoolLevel === "PRIMARY") existing.primaryPeriods += count;
     else existing.secondaryPeriods += count;
 
