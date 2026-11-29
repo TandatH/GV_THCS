@@ -32,6 +32,7 @@ import { createOrUpdateSchedule, firebaseErrorMessage } from "@/lib/firebase/cal
 import { firestore } from "@/lib/firebase/client";
 import { currentWeekStartDateOnly } from "@/lib/date-only";
 import { firebaseDataErrorMessage } from "@/lib/firebase/errors";
+import { teacherDepartmentIds as getTeacherDepartmentIds } from "@/lib/teaching-assignments";
 
 type CatalogRow = DocumentData & { id: string };
 type ScheduleRow = DocumentData & { id: string };
@@ -558,11 +559,10 @@ export default function AiSchedulerPage() {
       return;
     }
     const teacherDepartmentId = textValue(teacher.departmentId);
-    const teacherHomeroomDeptId = textValue(teacher.homeroomDepartmentId);
-    const teacherDepartmentIds = [teacherDepartmentId, teacherHomeroomDeptId].filter(Boolean);
+    const teacherDepartmentIds = getTeacherDepartmentIds(teacher);
     const subjectDepartmentId = textValue(subject.departmentId);
     if (teacherDepartmentIds.length > 0 && subjectDepartmentId && !teacherDepartmentIds.includes(subjectDepartmentId)) {
-      setProposalError("Giáo viên và môn học không cùng tổ chuyên môn hoặc tổ GVCN.");
+      setProposalError("Giáo viên và môn học không cùng tổ chuyên môn, bộ môn kiêm nhiệm hoặc tổ GVCN.");
       return;
     }
     const departmentId = (subjectDepartmentId && teacherDepartmentIds.includes(subjectDepartmentId))

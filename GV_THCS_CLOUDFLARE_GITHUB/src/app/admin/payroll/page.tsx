@@ -45,6 +45,7 @@ import { calculateMonthlyPayroll, configureExamPayrollRates, firebaseErrorMessag
 import { firestore } from "@/lib/firebase/client";
 import { firebaseDataErrorMessage } from "@/lib/firebase/errors";
 import { formatCurrency, formatDate } from "@/lib/utils";
+import { teacherDepartmentIds as getTeacherDepartmentIds } from "@/lib/teaching-assignments";
 
 import { AttendanceKpiRibbon } from "./components/attendance-kpi-ribbon";
 import { AttendanceToolbar } from "./components/attendance-toolbar";
@@ -468,8 +469,8 @@ export default function AdminPayrollPage() {
 
         const status: PayrollApprovalStatus = (payrollDoc?.status as PayrollApprovalStatus) || "pending_approval";
 
-        const deptDoc = departmentById.get(String(teacher.departmentId || ""));
-        const departmentName = deptDoc?.name || deptDoc?.code || teacher.departmentId || "—";
+        const allDeptIds = getTeacherDepartmentIds(teacher);
+        const departmentName = allDeptIds.map((id) => { const docItem = departmentById.get(id); return docItem?.name || docItem?.code || id; }).join(", ") || "—";
 
         return {
           teacherId: teacher.id,
@@ -478,6 +479,7 @@ export default function AdminPayrollPage() {
           teachingLevel,
           teachingLevelLabel,
           departmentId: teacher.departmentId || "",
+          departmentIds: allDeptIds,
           departmentName,
           teacherType: teacher.teacherType || "co_huu",
           primaryActual,
@@ -526,7 +528,7 @@ export default function AdminPayrollPage() {
       }
 
       // 2. Department filter
-      if (departmentFilter !== "all" && row.departmentId !== departmentFilter) {
+      if (departmentFilter !== "all" && row.departmentId !== departmentFilter && !(row.departmentIds || []).includes(departmentFilter)) {
         return false;
       }
 
@@ -560,7 +562,7 @@ export default function AdminPayrollPage() {
       }
       if (departmentFilter !== "all") {
         const teacher = teacherById.get(item.effectiveTeacherId);
-        const matchesDept = item.departmentId === departmentFilter || teacher?.departmentId === departmentFilter;
+        const matchesDept = item.departmentId === departmentFilter || getTeacherDepartmentIds(teacher).includes(departmentFilter);
         if (!matchesDept) return false;
       }
       if (teacherTypeFilter !== "all") {
@@ -881,7 +883,7 @@ export default function AdminPayrollPage() {
   // Rate modal logic
   const visibleRateRows = useMemo(() => teachers
     .filter((teacher) => teacher.status === "active" && teacher.isActive !== false
-      && (departmentFilter === "all" || teacher.departmentId === departmentFilter))
+      && (departmentFilter === "all" || getTeacherDepartmentIds(teacher).includes(departmentFilter)))
     .flatMap((teacher) => ["primary", "secondary"].map((schoolLevel) => ({
       id: `${teacher.id}_${schoolLevel}`, teacherId: teacher.id, teacherName: teacher.fullName || teacher.id,
       schoolLevel, ratePerPeriod: teacherPayrollAmounts(teacher,

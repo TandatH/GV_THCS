@@ -21,6 +21,7 @@ import { firebaseDataErrorMessage } from "@/lib/firebase/errors";
 import { todayDateOnly } from "@/lib/date-only";
 import { cn, formatCurrency, initials } from "@/lib/utils";
 import { exportTeachersToExcel, exportTeachersToXml, formatDob, getTeacherHomeroomClassNames, getTeacherSubjectNames } from "@/lib/exports/teacher-export";
+import { teacherDepartmentIds as getTeacherDepartmentIds, teacherSecondaryDepartmentIds } from "@/lib/teaching-assignments";
 import { toast } from "sonner";
 
 type TeacherRow = DocumentData & { id: string };
@@ -44,6 +45,7 @@ type FormState = {
   bankName: string;
   departmentId: string;
   homeroomDepartmentId: string;
+  secondaryDepartmentIds: string[];
   subjectIds: string[];
   schoolLevels: SchoolLevel[];
   teachingRole: TeachingRole;
@@ -80,6 +82,7 @@ const initialForm: FormState = {
   bankName: "",
   departmentId: "",
   homeroomDepartmentId: "",
+  secondaryDepartmentIds: [],
   subjectIds: [],
   schoolLevels: ["secondary"],
   teachingRole: "bo_mon",
@@ -239,6 +242,7 @@ function formFromTeacher(row: TeacherRow, subjects: CatalogRow[]): FormState {
     bankName: textValue(row.bankName),
     departmentId: textValue(row.departmentId),
     homeroomDepartmentId: textValue(row.homeroomDepartmentId),
+    secondaryDepartmentIds: teacherSecondaryDepartmentIds(row),
     subjectIds,
     schoolLevels,
     teachingRole: row.teachingRole === "chu_nhiem" || row.teachingRole === "ca_hai" ? row.teachingRole : "bo_mon",
@@ -373,6 +377,7 @@ export default function TeachersPage() {
     return rows.filter((row) => {
       const homerooms = homeroomClassesByTeacherId.get(row.id)?.join(" ") || "";
       const subjectsStr = getTeacherSubjectNames(row, subjects);
+      const deptNames = getTeacherDepartmentIds(row).map((id) => catalogName(departments, id)).join(" ");
       const matchesKeyword = !keyword || [
         row.fullName,
         row.teacherCode,
@@ -386,6 +391,7 @@ export default function TeachersPage() {
         row.bankAccountNumber,
         row.bankName,
         row.departmentId,
+        deptNames,
         row.specialization,
         homerooms,
         subjectsStr,
@@ -397,7 +403,7 @@ export default function TeachersPage() {
       const matchesLevel = levelFilter === "all" || levels.includes(levelFilter as SchoolLevel);
       return matchesKeyword && matchesType && matchesLevel;
     });
-  }, [homeroomClassesByTeacherId, levelFilter, rows, search, subjects, typeFilter]);
+  }, [departments, homeroomClassesByTeacherId, levelFilter, rows, search, subjects, typeFilter]);
 
   const availableDepartments = useMemo(
     () => departments.filter((department) => departmentMatchesSchoolLevels(department, form.schoolLevels)),
@@ -405,15 +411,21 @@ export default function TeachersPage() {
   );
 
   const teacherDepartmentIds = useMemo(() => {
-    return [form.departmentId, form.homeroomDepartmentId].filter(Boolean);
-  }, [form.departmentId, form.homeroomDepartmentId]);
+    return [...new Set([form.departmentId, ...form.secondaryDepartmentIds, form.homeroomDepartmentId].filter(Boolean))];
+  }, [form.departmentId, form.secondaryDepartmentIds, form.homeroomDepartmentId]);
 
   const availableSubjects = useMemo(
-    () => subjects.filter((subject) => {
-      const matchesDept = teacherDepartmentIds.length === 0 || teacherDepartmentIds.includes(subject.departmentId);
-      return matchesDept && subjectMatchesSchoolLevels(subject, form.schoolLevels);
-    }),
-    [teacherDepartmentIds, form.schoolLevels, subjects],
+    () => subjects
+      .filter((subject) => {
+        const matchesDept = teacherDepartmentIds.length === 0 || teacherDepartmentIds.includes(subject.departmentId);
+        return matchesDept && subjectMatchesSchoolLevels(subject, form.schoolLevels);
+      })
+      .sort((a, b) => {
+        const deptCompare = catalogName(departments, a.departmentId).localeCompare(catalogName(departments, b.departmentId), "vi");
+        if (deptCompare !== 0) return deptCompare;
+        return catalogName(subjects, a.id).localeCompare(catalogName(subjects, b.id), "vi");
+      }),
+    [departments, teacherDepartmentIds, form.schoolLevels, subjects],
   );
 
   function setField<K extends keyof FormState>(key: K, value: FormState[K]) {
@@ -426,25 +438,42 @@ export default function TeachersPage() {
         ? [...new Set([...current.schoolLevels, level])]
         : current.schoolLevels.filter((item) => item !== level);
       if (nextLevels.length === 0) return current;
+      const currentDepartment = departments.find((item) => item.id === current.departmentId);
+      const departmentId = currentDepartment && departmentMatchesSchoolLevels(currentDepartment, nextLevels) ? current.departmentId : "";
+      const nextSecondaryDepartmentIds = current.secondaryDepartmentIds.filter((id) => {
+        if (id === departmentId) return false;
+        const dept = departments.find((item) => item.id === id);
+        return dept ? departmentMatchesSchoolLevels(dept, nextLevels) : false;
+      });
+      const homeroomDept = departments.find((item) => item.id === current.homeroomDepartmentId);
+      const homeroomDepartmentId = homeroomDept && nextLevels.includes("secondary") ? current.homeroomDepartmentId : "";
+      const activeDeptIds = [...new Set([departmentId, ...nextSecondaryDepartmentIds, homeroomDepartmentId].filter(Boolean))];
       const nextAssignments = current.teachingAssignments
         .map((assignment) => {
           const subject = subjects.find((item) => item.id === assignment.subjectId);
-          const allowed = subject ? eligibleGradesForSubject(subject, nextLevels) : gradesForSchoolLevels(nextLevels);
+          if (!subject) return null;
+          if (activeDeptIds.length > 0 && !activeDeptIds.includes(subject.departmentId)) return null;
+          const allowed = eligibleGradesForSubject(subject, nextLevels);
           return { ...assignment, gradeLevels: assignment.gradeLevels.filter((grade) => allowed.includes(grade)) };
         })
-        .filter((assignment) => assignment.gradeLevels.length > 0);
+        .filter((assignment): assignment is TeachingAssignmentForm => Boolean(assignment && assignment.gradeLevels.length > 0));
       const nextSubjectIds = current.subjectIds.filter((subjectId) => nextAssignments.some((assignment) => assignment.subjectId === subjectId));
-      const currentDepartment = departments.find((item) => item.id === current.departmentId);
-      const departmentId = currentDepartment && departmentMatchesSchoolLevels(currentDepartment, nextLevels) ? current.departmentId : "";
-      const homeroomDept = departments.find((item) => item.id === current.homeroomDepartmentId);
-      const homeroomDepartmentId = homeroomDept && nextLevels.includes("secondary") ? current.homeroomDepartmentId : "";
-      return { ...current, schoolLevels: nextLevels, departmentId, homeroomDepartmentId, subjectIds: departmentId ? nextSubjectIds : [], teachingAssignments: departmentId ? nextAssignments : [] };
+      return {
+        ...current,
+        schoolLevels: nextLevels,
+        departmentId,
+        secondaryDepartmentIds: nextSecondaryDepartmentIds,
+        homeroomDepartmentId,
+        subjectIds: departmentId ? nextSubjectIds : [],
+        teachingAssignments: departmentId ? nextAssignments : [],
+      };
     });
   }
 
   function selectDepartment(departmentId: string) {
     setForm((current) => {
-      const activeDeptIds = [departmentId, current.homeroomDepartmentId].filter(Boolean);
+      const nextSecondaryDepartmentIds = current.secondaryDepartmentIds.filter((id) => id !== departmentId);
+      const activeDeptIds = [...new Set([departmentId, ...nextSecondaryDepartmentIds, current.homeroomDepartmentId].filter(Boolean))];
       const remainingSubjectIds = current.subjectIds.filter((id) => {
         const sub = subjects.find((s) => s.id === id);
         return sub && (activeDeptIds.length === 0 || activeDeptIds.includes(sub.departmentId));
@@ -453,6 +482,28 @@ export default function TeachersPage() {
       return {
         ...current,
         departmentId,
+        secondaryDepartmentIds: nextSecondaryDepartmentIds,
+        subjectIds: remainingSubjectIds,
+        teachingAssignments: remainingAssignments,
+      };
+    });
+  }
+
+  function toggleSecondaryDepartment(departmentId: string, checked: boolean) {
+    setForm((current) => {
+      if (departmentId === current.departmentId) return current;
+      const nextSecondaryDepartmentIds = checked
+        ? [...new Set([...current.secondaryDepartmentIds, departmentId])]
+        : current.secondaryDepartmentIds.filter((id) => id !== departmentId);
+      const activeDeptIds = [...new Set([current.departmentId, ...nextSecondaryDepartmentIds, current.homeroomDepartmentId].filter(Boolean))];
+      const remainingSubjectIds = current.subjectIds.filter((id) => {
+        const sub = subjects.find((s) => s.id === id);
+        return sub && (activeDeptIds.length === 0 || activeDeptIds.includes(sub.departmentId));
+      });
+      const remainingAssignments = current.teachingAssignments.filter((a) => remainingSubjectIds.includes(a.subjectId));
+      return {
+        ...current,
+        secondaryDepartmentIds: nextSecondaryDepartmentIds,
         subjectIds: remainingSubjectIds,
         teachingAssignments: remainingAssignments,
       };
@@ -461,7 +512,7 @@ export default function TeachersPage() {
 
   function selectHomeroomDepartment(homeroomDepartmentId: string) {
     setForm((current) => {
-      const activeDeptIds = [current.departmentId, homeroomDepartmentId].filter(Boolean);
+      const activeDeptIds = [...new Set([current.departmentId, ...current.secondaryDepartmentIds, homeroomDepartmentId].filter(Boolean))];
       const remainingSubjectIds = current.subjectIds.filter((id) => {
         const sub = subjects.find((s) => s.id === id);
         return sub && (activeDeptIds.length === 0 || activeDeptIds.includes(sub.departmentId));
@@ -558,7 +609,7 @@ export default function TeachersPage() {
           throw new Error("Mỗi môn giảng dạy cần có ít nhất một khối phụ trách.");
         }
       }
-      const teacher: TeacherInput & { homeroomDepartmentId?: string } = {
+      const teacher: TeacherInput & { homeroomDepartmentId?: string; secondaryDepartmentIds?: string[] } = {
         teacherCode: form.isTeaching ? form.teacherCode.trim() : "",
         fullName: form.fullName.trim(),
         email: form.email.trim(),
@@ -571,6 +622,9 @@ export default function TeachersPage() {
         bankName: form.bankName.trim(),
         departmentId: form.isTeaching ? form.departmentId : (availableDepartments[0]?.id || "dept_general"),
         homeroomDepartmentId: (form.isTeaching && form.schoolLevels.includes("secondary")) ? form.homeroomDepartmentId : "",
+        secondaryDepartmentIds: form.isTeaching
+          ? [...new Set(form.secondaryDepartmentIds.filter((id) => id && id !== form.departmentId))]
+          : [],
         subjectIds: form.isTeaching ? form.subjectIds : [],
         schoolLevels: form.isTeaching ? form.schoolLevels : [form.accountBghLevel === "primary" ? "primary" : "secondary"],
         teachingRole: form.isTeaching ? form.teachingRole : "bo_mon",
@@ -1094,8 +1148,17 @@ export default function TeachersPage() {
 
                         {/* 4. Bộ môn */}
                         <td>
-                          <div>
+                          <div className="space-y-1">
                             <p className="font-semibold">{catalogName(departments, row.departmentId) || "—"}</p>
+                            {teacherSecondaryDepartmentIds(row).length > 0 ? (
+                              <div className="flex flex-wrap gap-1">
+                                {teacherSecondaryDepartmentIds(row).map((deptId) => (
+                                  <span key={deptId} className="inline-block rounded-md bg-blue-50 px-2 py-0.5 text-xs font-semibold text-blue-700 border border-blue-200">
+                                    Kiêm nhiệm: {catalogName(departments, deptId) || deptId}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : null}
                             {row.homeroomDepartmentId ? (
                               <span className="inline-block mt-0.5 rounded-md bg-purple-50 px-2 py-0.5 text-xs font-semibold text-purple-700 border border-purple-200">
                                 GVCN: {catalogName(departments, row.homeroomDepartmentId) || row.homeroomDepartmentId}
@@ -1387,6 +1450,46 @@ export default function TeachersPage() {
                 <div><Label>Cơ sở chính</Label><select className="h-11 w-full rounded-xl border border-border bg-background px-3 text-sm" required={form.isTeaching || Boolean(editingTeacher)} value={form.campusId} onChange={(e) => setField("campusId", e.target.value)}><option value="">Chọn cơ sở</option>{campuses.map((row) => <option key={row.id} value={row.id}>{catalogName(campuses, row.id)}</option>)}</select></div>
                 <div><Label>Bộ môn / tổ chuyên môn chính</Label><select className="h-11 w-full rounded-xl border border-border bg-background px-3 text-sm" required={form.isTeaching || Boolean(editingTeacher)} value={form.departmentId} onChange={(e) => selectDepartment(e.target.value)}><option value="">Chọn bộ môn</option>{availableDepartments.map((row) => <option key={row.id} value={row.id}>{catalogName(departments, row.id)}</option>)}</select></div>
                 <div><Label>Vai trò giảng dạy</Label><select className="h-11 w-full rounded-xl border border-border bg-background px-3 text-sm" value={form.teachingRole} onChange={(e) => setField("teachingRole", e.target.value as TeachingRole)}><option value="chu_nhiem">Giáo viên chủ nhiệm</option><option value="bo_mon">Giáo viên bộ môn</option><option value="ca_hai">Chủ nhiệm + bộ môn</option></select></div>
+                <div className="sm:col-span-2 rounded-xl border border-blue-200 bg-blue-50/50 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Label>Bộ môn kiêm nhiệm (Có thể chọn nhiều, VD: 3–4 bộ môn)</Label>
+                    <span className="text-xs font-semibold text-blue-700 bg-blue-100 rounded px-2 py-0.5">
+                      {form.secondaryDepartmentIds.length > 0 ? `Đang kiêm nhiệm ${form.secondaryDepartmentIds.length} bộ môn` : "Tùy chọn"}
+                    </span>
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2 max-h-44 overflow-y-auto pr-1">
+                    {availableDepartments.map((dept) => {
+                      const isPrimary = dept.id === form.departmentId;
+                      const checked = isPrimary || form.secondaryDepartmentIds.includes(dept.id);
+                      return (
+                        <label
+                          key={dept.id}
+                          className={cn(
+                            "flex items-center gap-2 rounded-lg border px-2.5 py-2 text-xs font-medium cursor-pointer transition-colors",
+                            isPrimary
+                              ? "border-blue-300 bg-blue-100/70 text-blue-900 cursor-not-allowed"
+                              : checked
+                                ? "border-blue-400 bg-white text-foreground shadow-sm"
+                                : "border-border bg-white/80 text-foreground hover:bg-white",
+                          )}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={isPrimary}
+                            checked={checked}
+                            onChange={(event) => toggleSecondaryDepartment(dept.id, event.target.checked)}
+                          />
+                          <span className="truncate">{catalogName(departments, dept.id)}</span>
+                          {isPrimary ? <span className="ml-auto text-[10px] font-bold text-blue-700">(Chính)</span> : null}
+                        </label>
+                      );
+                    })}
+                    {availableDepartments.length === 0 ? <p className="text-xs text-muted-foreground sm:col-span-2">Chưa có bộ môn phù hợp với cấp học đã chọn.</p> : null}
+                  </div>
+                  <p className="text-xs text-blue-800">
+                    Chọn thêm các bộ môn thầy/cô kiêm nhiệm giảng dạy (không giới hạn số lượng). Môn học thuộc tất cả bộ môn đã chọn sẽ hiển thị ở danh sách bên dưới.
+                  </p>
+                </div>
                 {form.schoolLevels.includes("secondary") ? (
                   <div className="sm:col-span-2 rounded-xl border-2 border-purple-200 bg-purple-50/60 p-3 space-y-1.5">
                     <div className="flex items-center justify-between">
@@ -1426,7 +1529,15 @@ export default function TeachersPage() {
                       const eligibleGrades = eligibleGradesForSubject(subject, form.schoolLevels);
                       const assignedGrades = form.teachingAssignments.find((assignment) => assignment.subjectId === subject.id)?.gradeLevels ?? [];
                       return <div className="rounded-lg border border-border/70 px-3 py-2" key={subject.id}>
-                        <label className="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" checked={checked} onChange={(event) => toggleSubject(subject, event.target.checked)} /><span>{catalogName(subjects, subject.id)}</span></label>
+                        <label className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+                          <input type="checkbox" checked={checked} onChange={(event) => toggleSubject(subject, event.target.checked)} />
+                          <span>{catalogName(subjects, subject.id)}</span>
+                          {subject.departmentId ? (
+                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">
+                              {catalogName(departments, subject.departmentId)}
+                            </span>
+                          ) : null}
+                        </label>
                         {checked ? <div className="mt-2 flex flex-wrap gap-2 pl-6">{eligibleGrades.map((grade) => <label key={grade} className="flex items-center gap-1.5 rounded-lg bg-muted px-2 py-1 text-xs"><input type="checkbox" checked={assignedGrades.includes(grade)} onChange={(event) => toggleAssignmentGrade(subject.id, grade, event.target.checked)} />Khối {grade}</label>)}</div> : null}
                       </div>;
                     })}

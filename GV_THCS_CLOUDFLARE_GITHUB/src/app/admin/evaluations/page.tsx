@@ -27,6 +27,7 @@ import { firebaseErrorMessage } from "@/lib/firebase/callables";
 import { firestore } from "@/lib/firebase/client";
 import { deleteEvaluationPeriod, setEvaluationPeriodStatus } from "@/lib/firebase/evaluation-admin-callables";
 import { firebaseDataErrorMessage } from "@/lib/firebase/errors";
+import { teacherDepartmentIds as getTeacherDepartmentIds } from "@/lib/teaching-assignments";
 import { formatDate } from "@/lib/utils";
 
 type PeriodRow = DocumentData & { id: string };
@@ -143,7 +144,7 @@ export default function AdminEvaluationsPage() {
         .filter(Boolean)
         .some((value) => String(value).toLocaleLowerCase("vi").includes(keyword));
       const matchesPeriod = periodFilter === "all" || evaluation.periodId === periodFilter;
-      const matchesDepartment = departmentFilter === "all" || teacher?.departmentId === departmentFilter || evaluation.departmentId === departmentFilter;
+      const matchesDepartment = departmentFilter === "all" || getTeacherDepartmentIds(teacher).includes(departmentFilter) || evaluation.departmentId === departmentFilter;
       return matchesKeyword && matchesPeriod && matchesDepartment;
     });
   }, [departmentFilter, evaluations, periodById, periodFilter, search, teacherById]);

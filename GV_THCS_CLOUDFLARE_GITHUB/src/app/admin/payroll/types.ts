@@ -53,6 +53,7 @@ export interface TeacherPayrollSummaryRow {
   teachingLevel: TeachingLevel;
   teachingLevelLabel: string;
   departmentId: string;
+  departmentIds?: string[];
   departmentName: string;
   teacherType: "co_huu" | "thinh_giang" | string;
   primaryActual: number;

@@ -18,6 +18,7 @@ import {
   CalendarPlus,
   CalendarSync,
   CheckCircle2,
+  CheckSquare,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -27,6 +28,7 @@ import {
   GraduationCap,
   Info,
   LayoutGrid,
+  ListChecks,
   Loader2,
   Lock,
   MapPin,
@@ -36,10 +38,12 @@ import {
   RotateCcw,
   Search,
   Sparkles,
+  Square,
   Table2,
   Trash2,
   Unlock,
   User,
+  X,
   XCircle,
   Zap,
 } from "lucide-react";
@@ -58,6 +62,7 @@ import { firebaseDataErrorMessage } from "@/lib/firebase/errors";
 import { addDaysDateOnly, currentWeekStartDateOnly, normalizeWeekStartDateOnly } from "@/lib/date-only";
 import { buildStudentTimetableWorkbook, downloadStudentTimetableWorkbook } from "@/lib/exports/student-timetable";
 import { buildMasterTimetableWorkbook, downloadMasterTimetableWorkbook } from "@/lib/exports/master-timetable";
+import { teacherDepartmentIds as getTeacherDepartmentIds } from "@/lib/teaching-assignments";
 import { cn } from "@/lib/utils";
 
 const fallbackPeriodStartHour = 7;
@@ -622,6 +627,15 @@ export default function SchedulesPage() {
   const [cancelling, setCancelling] = useState(false);
   const [formError, setFormError] = useState("");
 
+  // Multi-select bulk cancel states
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedScheduleIds, setSelectedScheduleIds] = useState<string[]>([]);
+  const [bulkCancelModalOpen, setBulkCancelModalOpen] = useState(false);
+  const [bulkCancelReason, setBulkCancelReason] = useState("Điều chỉnh thời khóa biểu");
+  const [bulkCancelling, setBulkCancelling] = useState(false);
+  const [bulkCancelProgress, setBulkCancelProgress] = useState<{ current: number; total: number } | null>(null);
+  const [bulkCancelError, setBulkCancelError] = useState("");
+
   // Availability states
   const [availabilityRows, setAvailabilityRows] = useState<AvailabilityRow[]>([]);
   const [availabilityLoading, setAvailabilityLoading] = useState(false);
@@ -791,10 +805,37 @@ export default function SchedulesPage() {
   useEffect(() => {
     if (authLoading || !role) return;
     setCatalogError("");
+    const watchTeachersForDepartment = () => {
+      let primaryDocs: CatalogRow[] = [];
+      let secondaryDocs: CatalogRow[] = [];
+      const syncMerged = () => {
+        const merged = new Map<string, CatalogRow>();
+        [...primaryDocs, ...secondaryDocs].forEach((row) => merged.set(row.id, row));
+        setTeachers(activeCatalogRows(Array.from(merged.values())));
+      };
+      const unsubPrimary = onSnapshot(
+        query(collection(firestore, "teachers"), where("departmentId", "==", managerDepartmentId), limit(500)),
+        (snapshot) => {
+          primaryDocs = snapshot.docs.map((document) => ({ id: document.id, ...document.data() }));
+          syncMerged();
+        },
+        (snapshotError) => setCatalogError(`Không thể tải dữ liệu teachers: ${firebaseDataErrorMessage(snapshotError)}`),
+      );
+      const unsubSecondary = onSnapshot(
+        query(collection(firestore, "teachers"), where("secondaryDepartmentIds", "array-contains", managerDepartmentId), limit(500)),
+        (snapshot) => {
+          secondaryDocs = snapshot.docs.map((document) => ({ id: document.id, ...document.data() }));
+          syncMerged();
+        },
+        (snapshotError) => setCatalogError(`Không thể tải dữ liệu teachers: ${firebaseDataErrorMessage(snapshotError)}`),
+      );
+      return () => {
+        unsubPrimary();
+        unsubSecondary();
+      };
+    };
     const watchCatalog = (collectionName: string, setter: (rows: CatalogRow[]) => void, timeSlot = false) => {
-      const scopedQuery = role === "totruong" && collectionName === "teachers"
-        ? query(collection(firestore, collectionName), where("departmentId", "==", managerDepartmentId), limit(500))
-        : query(collection(firestore, collectionName), limit(500));
+      const scopedQuery = query(collection(firestore, collectionName), limit(500));
       return onSnapshot(
         scopedQuery,
         (snapshot) => {
@@ -808,7 +849,7 @@ export default function SchedulesPage() {
       );
     };
     const unsubscribers = [
-      watchCatalog("teachers", setTeachers),
+      role === "totruong" ? watchTeachersForDepartment() : watchCatalog("teachers", setTeachers),
       watchCatalog("subjects", setSubjects),
       watchCatalog("classes", setClasses),
       watchCatalog("rooms", setRooms),
@@ -830,7 +871,7 @@ export default function SchedulesPage() {
 
   const filteredCatalogTeachers = useMemo(() => {
     return teachers.filter((teacher) => {
-      if (selectedDepartmentId && teacher.departmentId !== selectedDepartmentId && teacher.homeroomDepartmentId !== selectedDepartmentId) return false;
+      if (selectedDepartmentId && !getTeacherDepartmentIds(teacher).includes(selectedDepartmentId)) return false;
       if (selectedSchoolLevel && !teacherSchoolLevels(teacher).includes(selectedSchoolLevel)) return false;
       return true;
     });
@@ -1044,22 +1085,58 @@ export default function SchedulesPage() {
     return set;
   }, [availabilityRows, selectedTeacherId, timeSlots, viewScope]);
 
+  const selectedScheduleSet = useMemo(() => new Set(selectedScheduleIds), [selectedScheduleIds]);
+
+  const canManageScheduleRow = (row: ScheduleRow) => {
+    if (role === "admin") return true;
+    if (role === "totruong") return row.departmentId === managerDepartmentId;
+    if (role === "bgh") {
+      if (!bghSchoolLevel || bghSchoolLevel === "all") return true;
+      const lvl = row.schoolLevel || catalogSchoolLevel(classes.find((c) => c.id === row.classId));
+      return lvl === bghSchoolLevel;
+    }
+    return false;
+  };
+
+  const manageableCurrentSchedules = useMemo(
+    () => currentWeekSchedules.filter((row) => {
+      if (role === "admin") return true;
+      if (role === "totruong") return row.departmentId === managerDepartmentId;
+      if (role === "bgh") {
+        if (!bghSchoolLevel || bghSchoolLevel === "all") return true;
+        const lvl = row.schoolLevel || catalogSchoolLevel(classes.find((c) => c.id === row.classId));
+        return lvl === bghSchoolLevel;
+      }
+      return false;
+    }),
+    [bghSchoolLevel, classes, currentWeekSchedules, managerDepartmentId, role],
+  );
+
+  useEffect(() => {
+    const validIds = new Set(manageableCurrentSchedules.map((row) => row.id));
+    setSelectedScheduleIds((current) => {
+      const next = current.filter((id) => validIds.has(id));
+      return next.length === current.length ? current : next;
+    });
+  }, [manageableCurrentSchedules]);
+
   // FullCalendar events with distinct subject colors
   const calendarEvents = useMemo(() => {
     return currentWeekSchedules.map((row) => {
       const subjectTitle = row.subjectName || catalogName(subjects, row.subjectId) || row.subjectId || "Môn học";
       const hex = getSubjectHexColor(subjectTitle, row.subjectId);
+      const isSelected = selectionMode && selectedScheduleSet.has(row.id);
       return {
         id: row.id,
-        title: `${subjectTitle} · ${row.className || catalogName(classes, row.classId) || row.classId || "Lớp"}`,
+        title: `${isSelected ? "✓ " : ""}${subjectTitle} · ${row.className || catalogName(classes, row.classId) || row.classId || "Lớp"}`,
         start: timeAtBoundary(row, timeSlots, classes, "start"),
         end: timeAtBoundary(row, timeSlots, classes, "end"),
-        backgroundColor: hex,
-        borderColor: "transparent",
+        backgroundColor: isSelected ? "#e11d48" : hex,
+        borderColor: isSelected ? "#881337" : "transparent",
         extendedProps: { row },
       };
     });
-  }, [classes, currentWeekSchedules, subjects, timeSlots]);
+  }, [classes, currentWeekSchedules, selectedScheduleSet, selectionMode, subjects, timeSlots]);
 
   const calendarStart = textValue(timeSlots[0]?.startTime) || "06:30:00";
   const calendarEnd = textValue(timeSlots[timeSlots.length - 1]?.endTime) || "19:00:00";
@@ -1067,8 +1144,7 @@ export default function SchedulesPage() {
   // Form helpers & dependencies
   const selectedTeacher = useMemo(() => selectedCatalogRow(teachers, form.teacherId), [form.teacherId, teachers]);
   const teacherDepartmentId = textValue(selectedTeacher?.departmentId);
-  const teacherHomeroomDeptId = textValue(selectedTeacher?.homeroomDepartmentId);
-  const teacherDepartmentIds = useMemo(() => [teacherDepartmentId, teacherHomeroomDeptId].filter(Boolean), [teacherDepartmentId, teacherHomeroomDeptId]);
+  const teacherDepartmentIds = useMemo(() => getTeacherDepartmentIds(selectedTeacher), [selectedTeacher]);
   const selectedSubject = useMemo(() => selectedCatalogRow(subjects, form.subjectId), [form.subjectId, subjects]);
   const subjectDepartmentId = textValue(selectedSubject?.departmentId);
   const selectedClass = useMemo(() => selectedCatalogRow(classes, form.classId), [classes, form.classId]);
@@ -1238,8 +1314,7 @@ export default function SchedulesPage() {
       if (key === "teacherId") {
         const teacher = teachers.find((row) => row.id === value);
         const tDept = textValue(teacher?.departmentId);
-        const tHomeDept = textValue(teacher?.homeroomDepartmentId);
-        const tDeptIds = [tDept, tHomeDept].filter(Boolean);
+        const tDeptIds = getTeacherDepartmentIds(teacher);
         const currentSub = subjects.find((row) => row.id === next.subjectId);
         const subDept = textValue(currentSub?.departmentId);
         if (subDept && tDeptIds.includes(subDept)) {
@@ -1254,9 +1329,7 @@ export default function SchedulesPage() {
         const subject = subjects.find((row) => row.id === value);
         const subDept = textValue(subject?.departmentId);
         const teacher = teachers.find((row) => row.id === next.teacherId);
-        const tDept = textValue(teacher?.departmentId);
-        const tHomeDept = textValue(teacher?.homeroomDepartmentId);
-        const tDeptIds = [tDept, tHomeDept].filter(Boolean);
+        const tDeptIds = getTeacherDepartmentIds(teacher);
         if (subDept && tDeptIds.includes(subDept)) {
           next.departmentId = subDept;
         } else if (subDept && !next.teacherId && !next.departmentId) {
@@ -1527,6 +1600,117 @@ export default function SchedulesPage() {
     }
   }
 
+  function toggleScheduleSelection(row: ScheduleRow) {
+    if (!canManageScheduleRow(row)) return;
+    setSelectedScheduleIds((current) => (
+      current.includes(row.id)
+        ? current.filter((id) => id !== row.id)
+        : [...current, row.id]
+    ));
+  }
+
+  function toggleGroupSelection(groupRows: ScheduleRow[]) {
+    const manageableIds = [...new Set(groupRows.filter(canManageScheduleRow).map((row) => row.id))];
+    if (manageableIds.length === 0) return;
+    setSelectedScheduleIds((current) => {
+      const currentSet = new Set(current);
+      const allSelected = manageableIds.every((id) => currentSet.has(id));
+      if (allSelected) {
+        return current.filter((id) => !manageableIds.includes(id));
+      }
+      return [...new Set([...current, ...manageableIds])];
+    });
+  }
+
+  function selectAllVisibleSchedules() {
+    setSelectedScheduleIds(manageableCurrentSchedules.map((row) => row.id));
+  }
+
+  function clearSelectedSchedules() {
+    setSelectedScheduleIds([]);
+  }
+
+  function exitSelectionMode() {
+    setSelectionMode(false);
+    setSelectedScheduleIds([]);
+    setBulkCancelError("");
+  }
+
+  function openBulkCancelModal() {
+    if (selectedScheduleIds.length === 0) return;
+    setBulkCancelError("");
+    setBulkCancelModalOpen(true);
+  }
+
+  async function handleBulkCancelSchedules() {
+    const reason = bulkCancelReason.trim();
+    if (!reason) {
+      setBulkCancelError("Vui lòng nhập lý do hủy lịch.");
+      return;
+    }
+    const targetRows = manageableCurrentSchedules.filter((row) => selectedScheduleSet.has(row.id));
+    if (targetRows.length === 0) {
+      setBulkCancelError("Không có lịch hợp lệ nào được chọn.");
+      return;
+    }
+
+    setBulkCancelling(true);
+    setBulkCancelError("");
+    setBulkCancelProgress({ current: 0, total: targetRows.length });
+
+    let successCount = 0;
+    let failCount = 0;
+    const failedIds: string[] = [];
+    let lastError = "";
+
+    try {
+      for (let index = 0; index < targetRows.length; index += 1) {
+        const row = targetRows[index];
+        setBulkCancelProgress({ current: index + 1, total: targetRows.length });
+        try {
+          await createOrUpdateSchedule({
+            id: row.id,
+            teacherId: textValue(row.actualTeacherId) || textValue(row.teacherId),
+            subjectId: textValue(row.subjectId),
+            classId: textValue(row.classId),
+            roomId: textValue(row.roomId),
+            campusId: textValue(row.campusId),
+            departmentId: textValue(row.departmentId),
+            semesterId: textValue(row.semesterId),
+            schoolYearId: textValue(row.schoolYearId),
+            weekStart: textValue(row.weekStart),
+            dayOfWeek: Number(row.dayOfWeek),
+            startPeriod: Number(row.startPeriod),
+            endPeriod: Number(row.endPeriod),
+            status: "cancelled",
+            cancellationReason: reason,
+          });
+          successCount += 1;
+        } catch (err) {
+          failCount += 1;
+          failedIds.push(row.id);
+          lastError = firebaseErrorMessage(err);
+        }
+      }
+
+      if (successCount > 0 && failCount === 0) {
+        toast.success(`Đã hủy ${successCount} lịch và giải phóng giáo viên, lớp, phòng.`);
+        setBulkCancelModalOpen(false);
+        setSelectedScheduleIds([]);
+        setSelectionMode(false);
+      } else if (successCount > 0) {
+        toast.warning(`Đã hủy ${successCount}/${targetRows.length} lịch (${failCount} lịch gặp lỗi).`);
+        setSelectedScheduleIds(failedIds);
+        setBulkCancelError(lastError || "Một số lịch không thể hủy.");
+      } else {
+        setBulkCancelError(lastError || "Không thể hủy các lịch đã chọn.");
+      }
+    } finally {
+      setBulkCancelling(false);
+      setBulkCancelProgress(null);
+    }
+  }
+
   // Handle Replicate / Apply Timetable to Next Weeks
   async function handleApplyToNextWeeks() {
     setApplying(true);
@@ -1735,6 +1919,97 @@ export default function SchedulesPage() {
     } finally {
       setLockingSchedule(false);
     }
+  }
+
+  function renderMatrixScheduleCard(schedule: ScheduleRow, p: number) {
+    const subjectName = catalogName(subjects, schedule.subjectId) || schedule.subjectName || schedule.subjectId || "Môn học";
+    const teacherName = catalogName(teachers, schedule.actualTeacherId || schedule.teacherId) || schedule.actualTeacherId || schedule.teacherId || "Giáo viên";
+    const className = catalogName(classes, schedule.classId) || schedule.className || schedule.classId || "Lớp";
+    const roomName = catalogName(rooms, schedule.roomId) || schedule.roomCode || schedule.roomId || "Phòng";
+    const isSubstitute = textValue(schedule.originalTeacherId) && schedule.originalTeacherId !== (schedule.actualTeacherId || schedule.teacherId);
+    const isAdjunct = schedule.teacherType === "thinh_giang";
+    const theme = getSubjectTheme(subjectName, schedule.subjectId);
+    const startPeriodNum = Number(schedule.startPeriod || 1);
+    const isContinuation = p > startPeriodNum;
+    const isSelected = selectionMode && selectedScheduleSet.has(schedule.id);
+    const manageable = canManageScheduleRow(schedule);
+
+    return (
+      <div
+        key={schedule.id}
+        onClick={() => {
+          if (selectionMode) {
+            toggleScheduleSelection(schedule);
+          } else {
+            setDetail(schedule);
+          }
+        }}
+        className={cn(
+          "group relative rounded-xl border p-2.5 shadow-xs transition-all duration-200",
+          selectionMode && !manageable ? "cursor-not-allowed opacity-55" : "cursor-pointer hover:-translate-y-0.5 hover:shadow-md",
+          theme.bg,
+          theme.border,
+          theme.accent,
+          isContinuation && "border-t-dashed opacity-95",
+          isSelected && "ring-2 ring-rose-500 border-rose-500 bg-rose-50/70",
+        )}
+      >
+        <div className="flex items-start justify-between gap-1">
+          <div className="flex items-start gap-1.5 min-w-0">
+            {selectionMode ? (
+              <span className={cn("mt-0.5 shrink-0", isSelected ? "text-rose-600" : manageable ? "text-slate-400" : "text-slate-300")}>
+                {isSelected ? <CheckSquare className="h-4 w-4" /> : <Square className="h-4 w-4" />}
+              </span>
+            ) : null}
+            <span className={cn("font-extrabold text-xs tracking-tight truncate", theme.text)}>
+              {isContinuation ? `↳ ${subjectName}` : subjectName}
+            </span>
+          </div>
+          <span className={cn("text-[10px] font-extrabold px-1.5 py-0.5 rounded-full shadow-2xs shrink-0", theme.badgeBg)}>
+            {periodDisplay(schedule)}
+          </span>
+        </div>
+
+        <div className="mt-1.5 flex flex-col gap-0.5 text-[11px] opacity-95">
+          {viewScope !== "class" ? (
+            <div className="flex items-center gap-1 font-bold text-slate-800">
+              <GraduationCap className="h-3.5 w-3.5 text-slate-500 shrink-0" />
+              <span>{className}</span>
+            </div>
+          ) : null}
+          {viewScope !== "teacher" ? (
+            <div className="flex items-center gap-1 font-semibold text-slate-700 truncate">
+              <User className="h-3 w-3 text-slate-400 shrink-0" />
+              <span className="truncate">{teacherName}</span>
+            </div>
+          ) : null}
+          {viewScope !== "room" && roomName ? (
+            <div className="flex items-center gap-1 text-[10px] text-slate-500">
+              <MapPin className="h-3 w-3 shrink-0" />
+              <span>{roomName}</span>
+            </div>
+          ) : null}
+        </div>
+
+        {/* Tag indicator for special schedules */}
+        <div className="mt-1.5 flex flex-wrap gap-1">
+          {isSubstitute ? (
+            <span className="inline-flex items-center rounded bg-amber-100 px-1.5 py-0.2 text-[9px] font-bold text-amber-800 border border-amber-300">
+              Dạy thay
+            </span>
+          ) : isAdjunct ? (
+            <span className="inline-flex items-center rounded bg-violet-100 px-1.5 py-0.2 text-[9px] font-bold text-violet-800 border border-violet-300">
+              Thỉnh giảng
+            </span>
+          ) : null}
+          {schedule.status === "needs_attention" ? (
+            <span className="inline-flex items-center gap-0.5 rounded bg-rose-100 px-1.5 py-0.2 text-[9px] font-bold text-rose-800 border border-rose-300">
+              <AlertCircle className="h-2.5 w-2.5" /> Chú ý
+            </span>
+          ) : null}
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -2324,9 +2599,90 @@ export default function SchedulesPage() {
                   Xóa lọc
                 </Button>
               ) : null}
+
+              {/* Bulk selection toggle */}
+              <Button
+                type="button"
+                variant={selectionMode ? "danger" : "secondary"}
+                size="sm"
+                onClick={() => {
+                  if (selectionMode) {
+                    exitSelectionMode();
+                  } else {
+                    setSelectionMode(true);
+                  }
+                }}
+                className={cn(
+                  "h-9 gap-1.5 text-xs font-semibold",
+                  !selectionMode && "border-rose-200 bg-rose-50/70 text-rose-700 hover:bg-rose-100",
+                )}
+              >
+                <ListChecks className="h-3.5 w-3.5" />
+                {selectionMode ? "Thoát chọn nhiều" : "Chọn nhiều để hủy"}
+              </Button>
             </div>
           </div>
         </Card>
+
+        {selectionMode ? (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-rose-200 bg-rose-50/80 px-4 py-3 shadow-sm">
+            <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm">
+              <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-rose-600 text-white shadow-xs">
+                <ListChecks className="h-4 w-4" />
+              </span>
+              <div>
+                <p className="font-bold text-rose-950">
+                  Chế độ chọn nhiều lịch để hủy ({selectedScheduleIds.length}/{manageableCurrentSchedules.length} lịch đang hiển thị)
+                </p>
+                <p className="text-xs text-rose-800">
+                  Bấm trực tiếp vào các ô lịch (hoặc chọn nhanh theo ngày / giáo viên) để đánh dấu rồi bấm Hủy lịch đã chọn.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={manageableCurrentSchedules.length === 0 || selectedScheduleIds.length === manageableCurrentSchedules.length}
+                onClick={selectAllVisibleSchedules}
+                className="bg-white"
+              >
+                <CheckSquare className="h-3.5 w-3.5" />
+                Chọn tất cả ({manageableCurrentSchedules.length})
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={selectedScheduleIds.length === 0}
+                onClick={clearSelectedSchedules}
+                className="bg-white"
+              >
+                Bỏ chọn
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="danger"
+                disabled={selectedScheduleIds.length === 0 || bulkCancelling}
+                onClick={openBulkCancelModal}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Hủy {selectedScheduleIds.length} lịch đã chọn
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={exitSelectionMode}
+              >
+                <X className="h-4 w-4" />
+                Đóng
+              </Button>
+            </div>
+          </div>
+        ) : null}
 
         {/* Scientific Scheduler HUD: Metric Bar for the Active Entity */}
         {layoutMode === "matrix" && (viewScope === "class" || viewScope === "teacher") ? (
@@ -2344,7 +2700,7 @@ export default function SchedulesPage() {
                 <p className="text-xs text-muted-foreground">
                   {viewScope === "class"
                     ? `Cấp: ${activeLevelForSlots === "primary" ? "Tiểu học" : "THCS"}`
-                    : `Bộ môn: ${catalogName(departments, teachers.find((t) => t.id === selectedTeacherId)?.departmentId) || "—"}`}
+                    : `Bộ môn: ${getTeacherDepartmentIds(teachers.find((t) => t.id === selectedTeacherId)).map((id) => catalogName(departments, id) || id).join(", ") || "—"}`}
                 </p>
               </div>
             </div>
@@ -2391,7 +2747,10 @@ export default function SchedulesPage() {
                         <th className="w-32 p-3 text-center border-r border-border">Buổi / Tiết học</th>
                         {WEEKDAYS.map((day) => {
                           const { dayName, dateStr } = formatDayHeader(selectedWeek, day);
-                          const dayPeriodsCount = currentWeekSchedules.filter((r) => Number(r.dayOfWeek) === day).reduce((acc, curr) => {
+                          const daySchedules = currentWeekSchedules.filter((r) => Number(r.dayOfWeek) === day);
+                          const dayManageable = daySchedules.filter(canManageScheduleRow);
+                          const dayAllSelected = dayManageable.length > 0 && dayManageable.every((r) => selectedScheduleSet.has(r.id));
+                          const dayPeriodsCount = daySchedules.reduce((acc, curr) => {
                             const start = Number(curr.startPeriod || 0);
                             const end = Number(curr.endPeriod || start + 1);
                             return acc + Math.max(1, end - start);
@@ -2402,10 +2761,24 @@ export default function SchedulesPage() {
                               <div className="text-sm font-extrabold text-foreground">{dayName}</div>
                               <div className="text-[11px] text-muted-foreground font-medium">{dateStr}</div>
                               {dayPeriodsCount > 0 ? (
-                                <div className="mt-1">
+                                <div className="mt-1 flex items-center justify-center gap-1.5">
                                   <span className="inline-flex rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-bold text-primary">
                                     {dayPeriodsCount} tiết
                                   </span>
+                                  {selectionMode && dayManageable.length > 0 ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleGroupSelection(dayManageable)}
+                                      className={cn(
+                                        "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold border transition",
+                                        dayAllSelected
+                                          ? "bg-rose-600 text-white border-rose-600"
+                                          : "bg-white text-rose-700 border-rose-300 hover:bg-rose-50",
+                                      )}
+                                    >
+                                      {dayAllSelected ? "Bỏ chọn ngày" : "Chọn cả ngày"}
+                                    </button>
+                                  ) : null}
                                 </div>
                               ) : null}
                             </th>
@@ -2448,79 +2821,7 @@ export default function SchedulesPage() {
                                           </span>
                                         </div>
                                       ) : null}
-                                      {matches.map((schedule) => {
-                                        const subjectName = catalogName(subjects, schedule.subjectId) || schedule.subjectName || schedule.subjectId || "Môn học";
-                                        const teacherName = catalogName(teachers, schedule.actualTeacherId || schedule.teacherId) || schedule.actualTeacherId || schedule.teacherId || "Giáo viên";
-                                        const className = catalogName(classes, schedule.classId) || schedule.className || schedule.classId || "Lớp";
-                                        const roomName = catalogName(rooms, schedule.roomId) || schedule.roomCode || schedule.roomId || "Phòng";
-                                        const isSubstitute = textValue(schedule.originalTeacherId) && schedule.originalTeacherId !== (schedule.actualTeacherId || schedule.teacherId);
-                                        const isAdjunct = schedule.teacherType === "thinh_giang";
-                                        const theme = getSubjectTheme(subjectName, schedule.subjectId);
-                                        const startPeriodNum = Number(schedule.startPeriod || 1);
-                                        const isContinuation = p > startPeriodNum;
-
-                                        return (
-                                          <div
-                                            key={schedule.id}
-                                            onClick={() => setDetail(schedule)}
-                                            className={cn(
-                                              "group relative cursor-pointer rounded-xl border p-2.5 shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md",
-                                              theme.bg,
-                                              theme.border,
-                                              theme.accent,
-                                              isContinuation && "border-t-dashed opacity-95",
-                                            )}
-                                          >
-                                            <div className="flex items-start justify-between gap-1">
-                                              <span className={cn("font-extrabold text-xs tracking-tight", theme.text)}>
-                                                {isContinuation ? `↳ ${subjectName}` : subjectName}
-                                              </span>
-                                              <span className={cn("text-[10px] font-extrabold px-1.5 py-0.5 rounded-full shadow-2xs", theme.badgeBg)}>
-                                                {periodDisplay(schedule)}
-                                              </span>
-                                            </div>
-
-                                            <div className="mt-1.5 flex flex-col gap-0.5 text-[11px] opacity-95">
-                                              {viewScope !== "class" ? (
-                                                <div className="flex items-center gap-1 font-bold text-slate-800">
-                                                  <GraduationCap className="h-3.5 w-3.5 text-slate-500 shrink-0" />
-                                                  <span>{className}</span>
-                                                </div>
-                                              ) : null}
-                                              {viewScope !== "teacher" ? (
-                                                <div className="flex items-center gap-1 font-semibold text-slate-700 truncate">
-                                                  <User className="h-3 w-3 text-slate-400 shrink-0" />
-                                                  <span className="truncate">{teacherName}</span>
-                                                </div>
-                                              ) : null}
-                                              {viewScope !== "room" && roomName ? (
-                                                <div className="flex items-center gap-1 text-[10px] text-slate-500">
-                                                  <MapPin className="h-3 w-3 shrink-0" />
-                                                  <span>{roomName}</span>
-                                                </div>
-                                              ) : null}
-                                            </div>
-
-                                            {/* Tag indicator for special schedules */}
-                                            <div className="mt-1.5 flex flex-wrap gap-1">
-                                              {isSubstitute ? (
-                                                <span className="inline-flex items-center rounded bg-amber-100 px-1.5 py-0.2 text-[9px] font-bold text-amber-800 border border-amber-300">
-                                                  Dạy thay
-                                                </span>
-                                              ) : isAdjunct ? (
-                                                <span className="inline-flex items-center rounded bg-violet-100 px-1.5 py-0.2 text-[9px] font-bold text-violet-800 border border-violet-300">
-                                                  Thỉnh giảng
-                                                </span>
-                                              ) : null}
-                                              {schedule.status === "needs_attention" ? (
-                                                <span className="inline-flex items-center gap-0.5 rounded bg-rose-100 px-1.5 py-0.2 text-[9px] font-bold text-rose-800 border border-rose-300">
-                                                  <AlertCircle className="h-2.5 w-2.5" /> Chú ý
-                                                </span>
-                                              ) : null}
-                                            </div>
-                                          </div>
-                                        );
-                                      })}
+                                      {matches.map((schedule) => renderMatrixScheduleCard(schedule, p))}
                                     </div>
                                   ) : (
                                     <button
@@ -2593,79 +2894,7 @@ export default function SchedulesPage() {
                                           </span>
                                         </div>
                                       ) : null}
-                                      {matches.map((schedule) => {
-                                        const subjectName = catalogName(subjects, schedule.subjectId) || schedule.subjectName || schedule.subjectId || "Môn học";
-                                        const teacherName = catalogName(teachers, schedule.actualTeacherId || schedule.teacherId) || schedule.actualTeacherId || schedule.teacherId || "Giáo viên";
-                                        const className = catalogName(classes, schedule.classId) || schedule.className || schedule.classId || "Lớp";
-                                        const roomName = catalogName(rooms, schedule.roomId) || schedule.roomCode || schedule.roomId || "Phòng";
-                                        const isSubstitute = textValue(schedule.originalTeacherId) && schedule.originalTeacherId !== (schedule.actualTeacherId || schedule.teacherId);
-                                        const isAdjunct = schedule.teacherType === "thinh_giang";
-                                        const theme = getSubjectTheme(subjectName, schedule.subjectId);
-                                        const startPeriodNum = Number(schedule.startPeriod || 1);
-                                        const isContinuation = p > startPeriodNum;
-
-                                        return (
-                                          <div
-                                            key={schedule.id}
-                                            onClick={() => setDetail(schedule)}
-                                            className={cn(
-                                              "group relative cursor-pointer rounded-xl border p-2.5 shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md",
-                                              theme.bg,
-                                              theme.border,
-                                              theme.accent,
-                                              isContinuation && "border-t-dashed opacity-95",
-                                            )}
-                                          >
-                                            <div className="flex items-start justify-between gap-1">
-                                              <span className={cn("font-extrabold text-xs tracking-tight", theme.text)}>
-                                                {isContinuation ? `↳ ${subjectName}` : subjectName}
-                                              </span>
-                                              <span className={cn("text-[10px] font-extrabold px-1.5 py-0.5 rounded-full shadow-2xs", theme.badgeBg)}>
-                                                {periodDisplay(schedule)}
-                                              </span>
-                                            </div>
-
-                                            <div className="mt-1.5 flex flex-col gap-0.5 text-[11px] opacity-95">
-                                              {viewScope !== "class" ? (
-                                                <div className="flex items-center gap-1 font-bold text-slate-800">
-                                                  <GraduationCap className="h-3.5 w-3.5 text-slate-500 shrink-0" />
-                                                  <span>{className}</span>
-                                                </div>
-                                              ) : null}
-                                              {viewScope !== "teacher" ? (
-                                                <div className="flex items-center gap-1 font-semibold text-slate-700 truncate">
-                                                  <User className="h-3 w-3 text-slate-400 shrink-0" />
-                                                  <span className="truncate">{teacherName}</span>
-                                                </div>
-                                              ) : null}
-                                              {viewScope !== "room" && roomName ? (
-                                                <div className="flex items-center gap-1 text-[10px] text-slate-500">
-                                                  <MapPin className="h-3 w-3 shrink-0" />
-                                                  <span>{roomName}</span>
-                                                </div>
-                                              ) : null}
-                                            </div>
-
-                                            {/* Tag indicator for special schedules */}
-                                            <div className="mt-1.5 flex flex-wrap gap-1">
-                                              {isSubstitute ? (
-                                                <span className="inline-flex items-center rounded bg-amber-100 px-1.5 py-0.2 text-[9px] font-bold text-amber-800 border border-amber-300">
-                                                  Dạy thay
-                                                </span>
-                                              ) : isAdjunct ? (
-                                                <span className="inline-flex items-center rounded bg-violet-100 px-1.5 py-0.2 text-[9px] font-bold text-violet-800 border border-violet-300">
-                                                  Thỉnh giảng
-                                                </span>
-                                              ) : null}
-                                              {schedule.status === "needs_attention" ? (
-                                                <span className="inline-flex items-center gap-0.5 rounded bg-rose-100 px-1.5 py-0.2 text-[9px] font-bold text-rose-800 border border-rose-300">
-                                                  <AlertCircle className="h-2.5 w-2.5" /> Chú ý
-                                                </span>
-                                              ) : null}
-                                            </div>
-                                          </div>
-                                        );
-                                      })}
+                                      {matches.map((schedule) => renderMatrixScheduleCard(schedule, p))}
                                     </div>
                                   ) : (
                                     <button
@@ -2750,12 +2979,30 @@ export default function SchedulesPage() {
                               <td className="p-3 border-r border-border align-top">
                                 <div className="font-bold text-foreground text-sm">{primaryCatalogName(teacher)}</div>
                                 <div className="text-xs text-muted-foreground mt-0.5">
-                                  {catalogName(departments, teacher.departmentId) || teacher.departmentId || "Chưa có bộ môn"}
+                                  {getTeacherDepartmentIds(teacher).map((id) => catalogName(departments, id) || id).join(", ") || "Chưa có bộ môn"}
                                 </div>
-                                <div className="mt-1">
+                                <div className="mt-1 flex flex-wrap items-center gap-1.5">
                                   <Badge tone={teacher.teacherType === "thinh_giang" ? "info" : "neutral"}>
                                     {teacher.teacherType === "thinh_giang" ? "Thỉnh giảng" : "Cơ hữu"}
                                   </Badge>
+                                  {selectionMode && teacherSchedules.some(canManageScheduleRow) ? (() => {
+                                    const teacherManageable = teacherSchedules.filter(canManageScheduleRow);
+                                    const allSelected = teacherManageable.every((s) => selectedScheduleSet.has(s.id));
+                                    return (
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleGroupSelection(teacherManageable)}
+                                        className={cn(
+                                          "rounded-full border px-2 py-0.5 text-[10px] font-bold transition",
+                                          allSelected
+                                            ? "bg-rose-600 text-white border-rose-600"
+                                            : "bg-white text-rose-700 border-rose-300 hover:bg-rose-50",
+                                        )}
+                                      >
+                                        {allSelected ? "Bỏ chọn GV" : "Chọn cả tuần"}
+                                      </button>
+                                    );
+                                  })() : null}
                                 </div>
                               </td>
 
@@ -2773,21 +3020,38 @@ export default function SchedulesPage() {
                                           const className = catalogName(classes, schedule.classId) || schedule.classId;
                                           const roomName = catalogName(rooms, schedule.roomId) || schedule.roomId;
                                           const theme = getSubjectTheme(subjectName, schedule.subjectId);
+                                          const isSelected = selectionMode && selectedScheduleSet.has(schedule.id);
+                                          const manageable = canManageScheduleRow(schedule);
 
                                           return (
                                             <div
                                               key={schedule.id}
-                                              onClick={() => setDetail(schedule)}
+                                              onClick={() => {
+                                                if (selectionMode) {
+                                                  toggleScheduleSelection(schedule);
+                                                } else {
+                                                  setDetail(schedule);
+                                                }
+                                              }}
                                               className={cn(
-                                                "cursor-pointer rounded-lg border p-2 shadow-2xs transition hover:shadow-xs",
+                                                "rounded-lg border p-2 shadow-2xs transition",
+                                                selectionMode && !manageable ? "cursor-not-allowed opacity-55" : "cursor-pointer hover:shadow-xs",
                                                 theme.bg,
                                                 theme.border,
                                                 theme.accent,
+                                                isSelected && "ring-2 ring-rose-500 border-rose-500 bg-rose-50/70",
                                               )}
                                             >
                                               <div className="flex items-center justify-between gap-1">
-                                                <span className="font-bold text-xs">{periodDisplay(schedule)}</span>
-                                                <span className={cn("font-bold text-xs", theme.text)}>{subjectName}</span>
+                                                <div className="flex items-center gap-1 min-w-0">
+                                                  {selectionMode ? (
+                                                    <span className={cn("shrink-0", isSelected ? "text-rose-600" : manageable ? "text-slate-400" : "text-slate-300")}>
+                                                      {isSelected ? <CheckSquare className="h-3.5 w-3.5" /> : <Square className="h-3.5 w-3.5" />}
+                                                    </span>
+                                                  ) : null}
+                                                  <span className="font-bold text-xs">{periodDisplay(schedule)}</span>
+                                                </div>
+                                                <span className={cn("font-bold text-xs truncate", theme.text)}>{subjectName}</span>
                                               </div>
                                               <div className="mt-1 flex items-center justify-between text-[11px] text-slate-600">
                                                 <span className="font-semibold">Lớp {className}</span>
@@ -2862,7 +3126,14 @@ export default function SchedulesPage() {
                         headerToolbar={{ left: "prev,next today", center: "title", right: "timeGridWeek,dayGridMonth" }}
                         buttonText={{ today: "Hôm nay", week: "Tuần", month: "Tháng" }}
                         events={calendarEvents}
-                        eventClick={(argument) => setDetail(argument.event.extendedProps.row as ScheduleRow)}
+                        eventClick={(argument) => {
+                          const clickedRow = argument.event.extendedProps.row as ScheduleRow;
+                          if (selectionMode) {
+                            toggleScheduleSelection(clickedRow);
+                          } else {
+                            setDetail(clickedRow);
+                          }
+                        }}
                         nowIndicator
                       />
                     </div>
@@ -3572,6 +3843,108 @@ export default function SchedulesPage() {
               </div>
             </div>
           ) : null}
+        </Modal>
+
+        {/* Bulk Cancel Schedules Modal */}
+        <Modal
+          open={bulkCancelModalOpen}
+          onOpenChange={(next) => {
+            if (!bulkCancelling) {
+              setBulkCancelModalOpen(next);
+              if (!next) setBulkCancelError("");
+            }
+          }}
+          title={`Hủy ${selectedScheduleIds.length} lịch dạy đã chọn`}
+          description="Tất cả lịch được chọn sẽ chuyển sang trạng thái đã hủy (vẫn lưu lịch sử) và giải phóng giáo viên, lớp học, phòng học."
+          footer={(
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" disabled={bulkCancelling} onClick={() => setBulkCancelModalOpen(false)}>
+                Đóng
+              </Button>
+              <Button variant="danger" loading={bulkCancelling} onClick={() => void handleBulkCancelSchedules()}>
+                <Trash2 className="h-4 w-4" />
+                Xác nhận hủy {selectedScheduleIds.length} lịch
+              </Button>
+            </div>
+          )}
+        >
+          <div className="space-y-4">
+            <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-3 text-xs text-rose-900">
+              <p className="font-bold">Danh sách lịch sẽ hủy ({selectedScheduleIds.length} lịch):</p>
+              <div className="mt-2 max-h-40 space-y-1 overflow-y-auto pr-1">
+                {manageableCurrentSchedules
+                  .filter((row) => selectedScheduleSet.has(row.id))
+                  .map((row) => {
+                    const subj = catalogName(subjects, row.subjectId) || row.subjectName || row.subjectId;
+                    const cls = catalogName(classes, row.classId) || row.className || row.classId;
+                    const tch = catalogName(teachers, row.actualTeacherId || row.teacherId) || row.teacherId;
+                    return (
+                      <div key={row.id} className="flex items-center justify-between gap-2 rounded-lg bg-white/80 px-2.5 py-1.5 border border-rose-100">
+                        <span className="font-semibold truncate">{subj} · Lớp {cls} · {tch}</span>
+                        <span className="shrink-0 font-mono text-[11px] text-rose-700">Thứ {row.dayOfWeek} ({periodDisplay(row)})</span>
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+
+            <div>
+              <Label>Lý do hủy lịch <span className="text-rose-600">*</span></Label>
+              <Input
+                value={bulkCancelReason}
+                onChange={(e) => setBulkCancelReason(e.target.value)}
+                placeholder="Nhập lý do hủy các lịch đã chọn..."
+                disabled={bulkCancelling}
+              />
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {[
+                  "Điều chỉnh thời khóa biểu",
+                  "Xếp nhầm lịch",
+                  "Nghỉ lễ / đổi lịch dạy",
+                  "Xếp lại lịch mới",
+                ].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    disabled={bulkCancelling}
+                    onClick={() => setBulkCancelReason(preset)}
+                    className={cn(
+                      "rounded-full border px-2.5 py-1 text-xs font-medium transition",
+                      bulkCancelReason === preset
+                        ? "border-rose-400 bg-rose-50 text-rose-800 font-semibold"
+                        : "border-border bg-muted/40 text-muted-foreground hover:bg-muted",
+                    )}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {bulkCancelProgress ? (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800 space-y-2">
+                <div className="flex items-center justify-between font-semibold">
+                  <span className="flex items-center gap-1.5">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Đang hủy lịch...
+                  </span>
+                  <span>{bulkCancelProgress.current} / {bulkCancelProgress.total}</span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-rose-200">
+                  <div
+                    className="h-full bg-rose-600 transition-all duration-200"
+                    style={{ width: `${Math.round((bulkCancelProgress.current / bulkCancelProgress.total) * 100)}%` }}
+                  />
+                </div>
+              </div>
+            ) : null}
+
+            {bulkCancelError ? (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+                {bulkCancelError}
+              </div>
+            ) : null}
+          </div>
         </Modal>
       </Shell>
     </RoleGuard>

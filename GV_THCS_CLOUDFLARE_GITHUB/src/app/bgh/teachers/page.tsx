@@ -23,6 +23,7 @@ import {
   normalizeSchoolLevels,
   teachingRoleLabel,
 } from "@/lib/exports/teacher-export";
+import { teacherDepartmentIds as getTeacherDepartmentIds, teacherSecondaryDepartmentIds } from "@/lib/teaching-assignments";
 
 type Row = DocumentData & { id: string };
 
@@ -137,13 +138,14 @@ export default function BghTeachersPage() {
     const q = search.trim().toLocaleLowerCase("vi");
     return scopedRows.filter((r) => {
       if (typeFilter !== "all" && r.teacherType !== typeFilter) return false;
-      if (departmentFilter !== "all" && r.departmentId !== departmentFilter) return false;
+      if (departmentFilter !== "all" && !getTeacherDepartmentIds(r).includes(departmentFilter)) return false;
       const levels = normalizeSchoolLevels(r.schoolLevels);
       if (levelTab !== "all" && !levels.includes(levelTab)) return false;
 
       if (!q) return true;
       const homerooms = homeroomClassesByTeacherId.get(r.id)?.join(" ") || "";
       const subjectsStr = getTeacherSubjectNames(r, subjects);
+      const deptNamesStr = getTeacherDepartmentIds(r).map((id) => catalogName(departments, id)).join(" ");
 
       // PHT chỉ tìm kiếm theo thông tin chuyên môn, không tìm theo SĐT, ngày sinh, địa chỉ, tài khoản ngân hàng
       const haystackFields = isPrincipal
@@ -160,7 +162,7 @@ export default function BghTeachersPage() {
             r.bankAccountNumber,
             r.bankName,
             r.specialization,
-            catalogName(departments, r.departmentId),
+            deptNamesStr,
             homerooms,
             subjectsStr,
           ]
@@ -169,7 +171,7 @@ export default function BghTeachersPage() {
             r.teacherCode,
             r.positionTitle,
             r.specialization,
-            catalogName(departments, r.departmentId),
+            deptNamesStr,
             homerooms,
             subjectsStr,
           ];
@@ -509,12 +511,23 @@ export default function BghTeachersPage() {
 
                         {/* Bộ môn / Tổ */}
                         <td>
-                          <p className="font-semibold">{catalogName(departments, row.departmentId) || "—"}</p>
-                          {row.homeroomDepartmentId ? (
-                            <span className="inline-block mt-0.5 rounded-md bg-purple-50 px-2 py-0.5 text-xs font-semibold text-purple-700 border border-purple-200">
-                              GVCN: {catalogName(departments, row.homeroomDepartmentId) || row.homeroomDepartmentId}
-                            </span>
-                          ) : null}
+                          <div className="space-y-1">
+                            <p className="font-semibold">{catalogName(departments, row.departmentId) || "—"}</p>
+                            {teacherSecondaryDepartmentIds(row).length > 0 ? (
+                              <div className="flex flex-wrap gap-1">
+                                {teacherSecondaryDepartmentIds(row).map((deptId) => (
+                                  <span key={deptId} className="inline-block rounded-md bg-blue-50 px-2 py-0.5 text-xs font-semibold text-blue-700 border border-blue-200">
+                                    Kiêm nhiệm: {catalogName(departments, deptId) || deptId}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : null}
+                            {row.homeroomDepartmentId ? (
+                              <span className="inline-block mt-0.5 rounded-md bg-purple-50 px-2 py-0.5 text-xs font-semibold text-purple-700 border border-purple-200">
+                                GVCN: {catalogName(departments, row.homeroomDepartmentId) || row.homeroomDepartmentId}
+                              </span>
+                            ) : null}
+                          </div>
                         </td>
 
                         {/* Môn giảng dạy (GVBM) - ĐẶC BIỆT NỔI BẬT ĐỂ PHT QUẢN LÝ CHUYÊN MÔN */}
