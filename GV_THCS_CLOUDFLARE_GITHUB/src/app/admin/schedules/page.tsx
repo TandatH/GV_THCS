@@ -1,5 +1,6 @@
 "use client";
 
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import dayGridPlugin from "@fullcalendar/daygrid";
 import interactionPlugin from "@fullcalendar/interaction";
 import FullCalendar from "@fullcalendar/react";
@@ -19,6 +20,7 @@ import {
   CalendarSync,
   CheckCircle2,
   CheckSquare,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -2024,90 +2026,165 @@ export default function SchedulesPage() {
           description={role === "bgh" ? `Quản lý và xếp thời khóa biểu dành cho Ban Giám Hiệu cấp ${bghSchoolLevel === "primary" ? "Tiểu học" : bghSchoolLevel === "secondary" ? "THCS" : "toàn trường"}.` : "Bố cục ma trận thời khóa biểu khoa học, phân tách Sáng/Chiều rõ ràng, hỗ trợ theo dõi tải tiết học, nhân bản tuần tiếp theo và xếp lịch 1-chạm."}
           actions={(
             <div className="flex flex-wrap items-center gap-2">
-              {/* Nút Đồng bộ Cấp 1 & Cấp 2 riêng */}
-              {role !== "bgh" || bghSchoolLevel === "all" || bghSchoolLevel === "primary" ? (
-                <Button
-                  variant="secondary"
-                  onClick={() => openApply("primary")}
-                  className="border-blue-200 bg-blue-50/80 text-blue-800 hover:bg-blue-100 font-semibold gap-1.5 shadow-xs"
-                >
-                  <CalendarSync className="h-4 w-4 text-blue-600" />
-                  Đồng bộ Cấp 1
-                </Button>
-              ) : null}
+              {/* Menu Đồng bộ & Công cụ */}
+              <DropdownMenu.Root>
+                <DropdownMenu.Trigger asChild>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    className="gap-1.5 border-blue-200 bg-blue-50/80 text-blue-900 hover:bg-blue-100 font-semibold shadow-xs"
+                  >
+                    <CalendarSync className="h-4 w-4 text-blue-600" />
+                    Đồng bộ &amp; AI
+                    <ChevronDown className="h-3.5 w-3.5 opacity-70" />
+                  </Button>
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Portal>
+                  <DropdownMenu.Content
+                    align="end"
+                    sideOffset={6}
+                    className="z-50 min-w-[210px] rounded-xl border border-border bg-card p-1.5 shadow-lg"
+                  >
+                    <DropdownMenu.Label className="px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      Đồng bộ sang tuần khác
+                    </DropdownMenu.Label>
+                    {role !== "bgh" || bghSchoolLevel === "all" || bghSchoolLevel === "primary" ? (
+                      <DropdownMenu.Item
+                        onSelect={() => openApply("primary")}
+                        className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-sm font-medium text-foreground outline-none hover:bg-blue-50 hover:text-blue-900"
+                      >
+                        <CalendarSync className="h-4 w-4 text-blue-600" />
+                        Đồng bộ Cấp 1
+                      </DropdownMenu.Item>
+                    ) : null}
+                    {role !== "bgh" || bghSchoolLevel === "all" || bghSchoolLevel === "secondary" ? (
+                      <DropdownMenu.Item
+                        onSelect={() => openApply("secondary")}
+                        className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-sm font-medium text-foreground outline-none hover:bg-indigo-50 hover:text-indigo-900"
+                      >
+                        <CalendarSync className="h-4 w-4 text-indigo-600" />
+                        Đồng bộ Cấp 2
+                      </DropdownMenu.Item>
+                    ) : null}
+                    {role === "admin" ? (
+                      <>
+                        <DropdownMenu.Separator className="my-1 h-px bg-border" />
+                        <DropdownMenu.Item asChild>
+                          <a
+                            href="/admin/ai-scheduler/"
+                            className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-sm font-medium text-foreground outline-none hover:bg-amber-50 hover:text-amber-900"
+                          >
+                            <Sparkles className="h-4 w-4 text-amber-500" />
+                            AI xếp lịch tự động
+                          </a>
+                        </DropdownMenu.Item>
+                      </>
+                    ) : null}
+                  </DropdownMenu.Content>
+                </DropdownMenu.Portal>
+              </DropdownMenu.Root>
 
-              {role !== "bgh" || bghSchoolLevel === "all" || bghSchoolLevel === "secondary" ? (
-                <Button
-                  variant="secondary"
-                  onClick={() => openApply("secondary")}
-                  className="border-indigo-200 bg-indigo-50/80 text-indigo-800 hover:bg-indigo-100 font-semibold gap-1.5 shadow-xs"
-                >
-                  <CalendarSync className="h-4 w-4 text-indigo-600" />
-                  Đồng bộ Cấp 2
-                </Button>
-              ) : null}
+              {/* Menu Excel & In ấn */}
+              <DropdownMenu.Root>
+                <DropdownMenu.Trigger asChild>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    loading={Boolean(masterExporting)}
+                    className="gap-1.5 border-emerald-200 bg-emerald-50/80 text-emerald-900 hover:bg-emerald-100 font-semibold shadow-xs"
+                  >
+                    <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
+                    Excel &amp; In ấn
+                    <ChevronDown className="h-3.5 w-3.5 opacity-70" />
+                  </Button>
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Portal>
+                  <DropdownMenu.Content
+                    align="end"
+                    sideOffset={6}
+                    className="z-50 min-w-[235px] rounded-xl border border-border bg-card p-1.5 shadow-lg"
+                  >
+                    <DropdownMenu.Label className="px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      Nhập dữ liệu
+                    </DropdownMenu.Label>
+                    <DropdownMenu.Item
+                      onSelect={() => setImportModalOpen(true)}
+                      className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-sm font-medium text-emerald-900 outline-none hover:bg-emerald-50"
+                    >
+                      <Upload className="h-4 w-4 text-emerald-600" />
+                      Nhập từ Excel (.xlsx)
+                    </DropdownMenu.Item>
 
-              {/* Nút In / Xuất TKB Cấp 1 & Cấp 2 riêng */}
+                    {(role === "admin" || role === "bgh") && (
+                      <>
+                        <DropdownMenu.Separator className="my-1 h-px bg-border" />
+                        <DropdownMenu.Label className="px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                          In TKB Học sinh (theo lớp)
+                        </DropdownMenu.Label>
+                        {role !== "bgh" || bghSchoolLevel === "all" || bghSchoolLevel === "primary" ? (
+                          <DropdownMenu.Item
+                            onSelect={() => openExport("primary")}
+                            className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-sm font-medium text-foreground outline-none hover:bg-teal-50 hover:text-teal-900"
+                          >
+                            <FileSpreadsheet className="h-4 w-4 text-teal-600" />
+                            In TKB Cấp 1
+                          </DropdownMenu.Item>
+                        ) : null}
+                        {role !== "bgh" || bghSchoolLevel === "all" || bghSchoolLevel === "secondary" ? (
+                          <DropdownMenu.Item
+                            onSelect={() => openExport("secondary")}
+                            className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-sm font-medium text-foreground outline-none hover:bg-emerald-50 hover:text-emerald-900"
+                          >
+                            <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
+                            In TKB Cấp 2
+                          </DropdownMenu.Item>
+                        ) : null}
+
+                        <DropdownMenu.Separator className="my-1 h-px bg-border" />
+                        <DropdownMenu.Label className="px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                          Xuất TKB Tổng thể (Ma trận)
+                        </DropdownMenu.Label>
+                        {role !== "bgh" || bghSchoolLevel === "all" || bghSchoolLevel === "primary" ? (
+                          <DropdownMenu.Item
+                            onSelect={() => exportMasterTimetable("primary")}
+                            className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-sm font-medium text-foreground outline-none hover:bg-amber-50 hover:text-amber-900"
+                          >
+                            <FileSpreadsheet className="h-4 w-4 text-amber-600" />
+                            Xuất tổng thể Cấp 1
+                          </DropdownMenu.Item>
+                        ) : null}
+                        {role !== "bgh" || bghSchoolLevel === "all" || bghSchoolLevel === "secondary" ? (
+                          <DropdownMenu.Item
+                            onSelect={() => exportMasterTimetable("secondary")}
+                            className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-sm font-medium text-foreground outline-none hover:bg-purple-50 hover:text-purple-900"
+                          >
+                            <FileSpreadsheet className="h-4 w-4 text-purple-600" />
+                            Xuất tổng thể Cấp 2
+                          </DropdownMenu.Item>
+                        ) : null}
+                      </>
+                    )}
+
+                    <DropdownMenu.Separator className="my-1 h-px bg-border" />
+                    <DropdownMenu.Item
+                      onSelect={() => window.print()}
+                      className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-sm font-medium text-foreground outline-none hover:bg-slate-100"
+                    >
+                      <Printer className="h-4 w-4 text-slate-600" />
+                      In nhanh trang hiện tại
+                    </DropdownMenu.Item>
+                  </DropdownMenu.Content>
+                </DropdownMenu.Portal>
+              </DropdownMenu.Root>
+
+              {/* Nút Khóa / Mở lịch dạy Giáo viên (gọn) */}
               {(role === "admin" || role === "bgh") && (
-                <>
-                  {role !== "bgh" || bghSchoolLevel === "all" || bghSchoolLevel === "primary" ? (
-                    <Button
-                      variant="secondary"
-                      onClick={() => openExport("primary")}
-                      className="border-teal-200 bg-teal-50/80 text-teal-800 hover:bg-teal-100 font-semibold gap-1.5 shadow-xs"
-                    >
-                      <FileSpreadsheet className="h-4 w-4 text-teal-600" />
-                      In TKB Cấp 1
-                    </Button>
-                  ) : null}
-
-                  {role !== "bgh" || bghSchoolLevel === "all" || bghSchoolLevel === "secondary" ? (
-                    <Button
-                      variant="secondary"
-                      onClick={() => openExport("secondary")}
-                      className="border-emerald-200 bg-emerald-50/80 text-emerald-800 hover:bg-emerald-100 font-semibold gap-1.5 shadow-xs"
-                    >
-                      <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
-                      In TKB Cấp 2
-                    </Button>
-                  ) : null}
-
-                  {/* Nút Xuất tổng thể Cấp 1 & Cấp 2 (Ma trận XML Sáng/Chiều) */}
-                  {role !== "bgh" || bghSchoolLevel === "all" || bghSchoolLevel === "primary" ? (
-                    <Button
-                      variant="secondary"
-                      loading={masterExporting === "primary"}
-                      onClick={() => exportMasterTimetable("primary")}
-                      className="border-amber-200 bg-amber-50/80 text-amber-900 hover:bg-amber-100 font-semibold gap-1.5 shadow-xs"
-                      title="Xuất thời khóa biểu tổng thể Cấp 1 dạng XML (Ma trận Ca sáng & Ca chiều)"
-                    >
-                      <FileSpreadsheet className="h-4 w-4 text-amber-600" />
-                      Xuất tổng thể Cấp 1
-                    </Button>
-                  ) : null}
-
-                  {role !== "bgh" || bghSchoolLevel === "all" || bghSchoolLevel === "secondary" ? (
-                    <Button
-                      variant="secondary"
-                      loading={masterExporting === "secondary"}
-                      onClick={() => exportMasterTimetable("secondary")}
-                      className="border-purple-200 bg-purple-50/80 text-purple-900 hover:bg-purple-100 font-semibold gap-1.5 shadow-xs"
-                      title="Xuất thời khóa biểu tổng thể Cấp 2 dạng XML (Ma trận Ca sáng & Ca chiều theo mẫu)"
-                    >
-                      <FileSpreadsheet className="h-4 w-4 text-purple-600" />
-                      Xuất tổng thể Cấp 2
-                    </Button>
-                  ) : null}
-                </>
-              )}
-
-              {/* Nút Khóa / Mở lịch dạy Giáo viên */}
-              {(role === "admin" || role === "bgh") && (
                 <Button
+                  size="sm"
                   variant={scheduleConfig?.isLocked ? "danger" : "secondary"}
                   onClick={openToggleLockModal}
                   className={cn(
-                    "font-bold gap-1.5 shadow-xs transition-all",
+                    "font-semibold gap-1.5 shadow-xs transition-all",
                     scheduleConfig?.isLocked
                       ? "bg-rose-600 hover:bg-rose-700 text-white border-rose-700 ring-2 ring-rose-500/30 animate-pulse"
                       : "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
@@ -2117,45 +2194,21 @@ export default function SchedulesPage() {
                   {scheduleConfig?.isLocked ? (
                     <>
                       <Lock className="h-4 w-4 text-white" />
-                      Đang khóa lịch GV (Bấm để Mở)
+                      Đang khóa lịch
                     </>
                   ) : (
                     <>
                       <Unlock className="h-4 w-4 text-amber-700" />
-                      Khóa lịch dạy GV
+                      Khóa lịch GV
                     </>
                   )}
                 </Button>
               )}
 
-              {/* Nút In nhanh trang hiện tại */}
-              <Button
-                variant="secondary"
-                onClick={() => window.print()}
-                className="gap-1.5 border-slate-300 text-slate-700 hover:bg-slate-50 font-medium shadow-xs"
-                title="In trang thời khóa biểu hiện tại ra máy in hoặc lưu PDF"
-              >
-                <Printer className="h-4 w-4 text-slate-600" />
-                In nhanh
+              <Button size="sm" onClick={() => openCreate()} className="gap-1.5 font-semibold shadow-xs">
+                <CalendarPlus className="h-4 w-4" />
+                Tạo lịch dạy
               </Button>
-
-              {role === "admin" ? (
-                <Button variant="secondary" asChild>
-                  <a href="/admin/ai-scheduler/"><Sparkles className="h-4 w-4 text-amber-500" />AI xếp lịch</a>
-                </Button>
-              ) : null}
-
-              <Button
-                variant="secondary"
-                onClick={() => setImportModalOpen(true)}
-                className="border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100 font-semibold gap-1.5 shadow-xs"
-                title="Tải file mẫu Excel và nhập thời khóa biểu hàng loạt"
-              >
-                <Upload className="h-4 w-4 text-emerald-600" />
-                Nhập Excel
-              </Button>
-
-              <Button onClick={() => openCreate()}><CalendarPlus className="h-4 w-4" />Tạo lịch dạy</Button>
             </div>
           )}
         />

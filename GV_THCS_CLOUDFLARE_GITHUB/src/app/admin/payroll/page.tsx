@@ -11,6 +11,7 @@ import {
   Filter,
   FileCheck,
   FileSpreadsheet,
+  QrCode,
   RotateCcw,
   Search,
   ShieldAlert,
@@ -58,6 +59,7 @@ import { PayrollKpiCards } from "./components/payroll-kpi-cards";
 import { PrincipalPayrollTable } from "./components/principal-payroll-table";
 import { PrincipalAdjustmentModal } from "./components/principal-adjustment-modal";
 import { TeacherScheduleDrawer } from "./components/teacher-schedule-drawer";
+import { QrAttendanceConfigModal } from "./components/qr-attendance-config-modal";
 import { exportPayrollAttendanceExcel } from "@/lib/exports/payroll-excel";
 
 import {
@@ -161,6 +163,7 @@ export default function AdminPayrollPage() {
 
   // Modals & Drawers
   const [batchModalOpen, setBatchModalOpen] = useState(false);
+  const [qrConfigModalOpen, setQrConfigModalOpen] = useState(false);
   const [adjustTarget, setAdjustTarget] = useState<ScheduleWithMeta | null>(null);
   const [adjustError, setAdjustError] = useState("");
 
@@ -1268,6 +1271,15 @@ export default function AdminPayrollPage() {
           actions={
             <div className="flex flex-wrap items-center gap-2">
               <Button
+                variant="secondary"
+                onClick={() => setQrConfigModalOpen(true)}
+                className="border-indigo-200 bg-indigo-50 text-indigo-900 hover:bg-indigo-100 font-semibold gap-1.5 shadow-xs"
+                title="Cấu hình tọa độ GPS và in mã QR cố định để giáo viên tự quét chấm công"
+              >
+                <QrCode className="h-4 w-4 text-indigo-600" />
+                Mã QR &amp; GPS Chấm công
+              </Button>
+              <Button
                 onClick={handleExportExcel}
                 loading={exportingExcel}
                 disabled={filteredSummaryRows.length === 0 && monthProcessedSchedules.length === 0}
@@ -1699,6 +1711,11 @@ export default function AdminPayrollPage() {
         </Modal>
 
         {/* MODAL XÁC NHẬN HÀNG LOẠT QUÁ HẠN (ADMIN) */}
+        <QrAttendanceConfigModal
+          open={qrConfigModalOpen}
+          onOpenChange={setQrConfigModalOpen}
+        />
+
         <BatchConfirmModal
           open={batchModalOpen}
           onOpenChange={setBatchModalOpen}

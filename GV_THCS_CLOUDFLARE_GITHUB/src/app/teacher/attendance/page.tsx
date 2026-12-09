@@ -1,8 +1,9 @@
 "use client";
 
-import { CalendarDays, CheckCircle2, ClipboardCheck, Search } from "lucide-react";
+import { CalendarDays, Camera, CheckCircle2, ClipboardCheck, MapPin, QrCode, Search } from "lucide-react";
 import {
   collection,
+  doc,
   onSnapshot,
   query,
   where,
@@ -11,9 +12,10 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { formatPeriodDisplay, indexMonthlyCheckins, payrollScheduleDate, resolveTeachingAttendance, teacherAttendanceTotals } from "@school/shared";
 
+import { TeacherQrCheckinModal } from "@/components/attendance/teacher-qr-checkin-modal";
 import { PageHeader } from "@/components/page-header";
 import { Shell } from "@/components/shell";
-import { Badge, Card, EmptyState, Input, Label, Skeleton } from "@/components/ui";
+import { Badge, Button, Card, EmptyState, Input, Label, Skeleton } from "@/components/ui";
 import { RoleGuard } from "@/features/auth/role-guard";
 import { useAuth } from "@/features/auth/use-auth";
 import { AdminFeatureLockButton, FeatureLockGuard } from "@/lib/feature-locks";
@@ -66,6 +68,23 @@ export default function TeacherAttendancePage() {
   const [contextLoading, setContextLoading] = useState(true);
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
+  const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [qrPublicConfig, setQrPublicConfig] = useState<{
+    enabled?: boolean;
+    locationName?: string;
+    radiusMeters?: number;
+  } | null>(null);
+
+  useEffect(() => {
+    const unsub = onSnapshot(
+      doc(firestore, "publicSettings", "attendance_qr_public"),
+      (snap) => {
+        setQrPublicConfig(snap.exists() ? (snap.data() as { enabled?: boolean; locationName?: string; radiusMeters?: number }) : null);
+      },
+      () => setQrPublicConfig(null),
+    );
+    return () => unsub();
+  }, []);
 
   useEffect(() => {
     if (authLoading || !user) return;
@@ -169,6 +188,31 @@ export default function TeacherAttendancePage() {
   const pendingSchedules = rows.filter((row) => row.attendance.status === "pending")
     .reduce((sum, row) => sum + row.attendance.periodCount, 0);
 
+  const todayDateStr = useMemo(
+    () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Ho_Chi_Minh" }),
+    [],
+  );
+
+  const todaySummary = useMemo(() => {
+    const todayItems = allSchedules
+      .filter((s) => s.status !== "cancelled" && s.isActive !== false && scheduleDate(s) === todayDateStr)
+      .map((s) => {
+        const checkin = checkinBySchedule.get(s.id) ?? null;
+        return resolveTeachingAttendance(s, checkin ?? undefined, classById.get(String(s.classId)));
+      })
+      .filter((att) => att.effectiveTeacherId === teacherId);
+
+    const totalPeriods = todayItems.reduce((sum, item) => sum + item.periodCount, 0);
+    const pendingPeriods = todayItems
+      .filter((item) => item.status === "pending")
+      .reduce((sum, item) => sum + item.periodCount, 0);
+    const confirmedToday = todayItems
+      .filter((item) => item.status === "confirmed" || item.status === "adjusted")
+      .reduce((sum, item) => sum + item.periodCount, 0);
+
+    return { totalPeriods, pendingPeriods, confirmedToday };
+  }, [allSchedules, checkinBySchedule, classById, teacherId, todayDateStr]);
+
   return (
     <RoleGuard allowedRoles={["giaovien", "bgh", "totruong", "admin"]}>
       <Shell>
@@ -176,11 +220,68 @@ export default function TeacherAttendancePage() {
           eyebrow="Chấm công"
           title="Chấm công giảng dạy"
           description="Theo dõi tiết dạy thực tế theo thời khóa biểu. Thù lao giảng dạy được tính dựa trên các tiết đã được đối soát và xác nhận hoàn thành."
-          actions={<AdminFeatureLockButton featureKey="teacher_attendance" />}
+          actions={(
+            <div className="flex flex-wrap items-center gap-2">
+              {qrPublicConfig?.enabled !== false ? (
+                <Button
+                  onClick={() => setQrModalOpen(true)}
+                  className="gap-1.5 bg-indigo-600 text-white hover:bg-indigo-700 shadow-sm"
+                >
+                  <QrCode className="h-4 w-4" />
+                  Quét QR Chấm công
+                </Button>
+              ) : null}
+              <AdminFeatureLockButton featureKey="teacher_attendance" />
+            </div>
+          )}
         />
 
         <FeatureLockGuard featureKey="teacher_attendance">
         {error ? <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div> : null}
+
+        {qrPublicConfig?.enabled !== false ? (
+          <Card className="mb-5 border-indigo-200/80 bg-gradient-to-r from-indigo-50/80 via-blue-50/50 to-white p-4">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-start gap-3">
+                <div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-indigo-600 text-white shadow-xs">
+                  <Camera className="h-5 w-5" />
+                </div>
+                <div className="space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-bold text-indigo-950">Chấm công nhanh bằng Camera QR + GPS</h3>
+                    {qrPublicConfig?.locationName ? (
+                      <Badge tone="info" className="gap-1 text-[11px]">
+                        <MapPin className="h-3 w-3" />
+                        {qrPublicConfig.locationName}
+                      </Badge>
+                    ) : null}
+                  </div>
+                  <p className="text-xs leading-relaxed text-indigo-900/80">
+                    {todaySummary.totalPeriods === 0 ? (
+                      <>Hôm nay ({formatDate(todayDateStr)}) bạn không có tiết dạy theo thời khóa biểu.</>
+                    ) : todaySummary.pendingPeriods > 0 ? (
+                      <>
+                        Hôm nay ({formatDate(todayDateStr)}) bạn có <strong>{todaySummary.totalPeriods} tiết dạy</strong> (còn{" "}
+                        <strong className="text-amber-700">{todaySummary.pendingPeriods} tiết chưa duyệt</strong>). Quét mã QR tại trường để tự động duyệt tiết.
+                      </>
+                    ) : (
+                      <>
+                        Tuyệt vời! Toàn bộ <strong>{todaySummary.confirmedToday} tiết dạy hôm nay</strong> ({formatDate(todayDateStr)}) đã được xác nhận.
+                      </>
+                    )}
+                  </p>
+                </div>
+              </div>
+              <Button
+                onClick={() => setQrModalOpen(true)}
+                className="shrink-0 gap-1.5 bg-indigo-600 text-white hover:bg-indigo-700"
+              >
+                <QrCode className="h-4 w-4" />
+                Mở Camera Quét QR
+              </Button>
+            </div>
+          </Card>
+        ) : null}
 
         <div className="mb-5 grid gap-4 md:grid-cols-5">
           <Card className="p-5"><p className="text-sm text-muted-foreground">Giáo viên</p><p className="mt-2 text-lg font-bold">{teacherName || "—"}</p></Card>
@@ -242,6 +343,15 @@ export default function TeacherAttendancePage() {
           <Card className="p-5"><div className="flex gap-3"><div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-emerald-50 text-emerald-700"><CheckCircle2 className="h-5 w-5" /></div><div><p className="font-semibold">Tiết đã xác nhận</p><p className="mt-1 text-sm leading-6 text-muted-foreground">Tiết dạy đã được đối soát thành công (dạy theo lịch hoặc dạy thay), đủ điều kiện kết chuyển vào bảng tổng hợp thù lao tháng.</p></div></div></Card>
         </div>
         </FeatureLockGuard>
+
+        <TeacherQrCheckinModal
+          open={qrModalOpen}
+          onOpenChange={setQrModalOpen}
+          todayPendingCount={todaySummary.pendingPeriods}
+          todayTotalPeriods={todaySummary.totalPeriods}
+          locationName={qrPublicConfig?.locationName}
+          radiusMeters={qrPublicConfig?.radiusMeters}
+        />
       </Shell>
     </RoleGuard>
   );
