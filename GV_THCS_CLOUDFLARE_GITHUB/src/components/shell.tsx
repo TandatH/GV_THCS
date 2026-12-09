@@ -29,6 +29,7 @@ import {
   MessageSquareText,
   PanelLeftClose,
   PanelLeftOpen,
+  ScanLine,
   School,
   Settings,
   ShieldAlert,
@@ -124,6 +125,7 @@ const menuByRole: Record<Role, NavItem[]> = {
       children: [
         { href: "/admin/exam-schedules", label: "Quản lý Đợt thi", icon: CalendarDays },
         { href: "/admin/exam-schedules/swap-requests", label: "Duyệt đổi ca coi thi", icon: ArrowLeftRight },
+        { href: "/teacher/omr-grader", label: "Quét phiếu trắc nghiệm", icon: ScanLine },
       ],
     },
     { href: "/admin/leave-requests", label: "Đơn nghỉ phép", icon: CalendarClock },
@@ -142,6 +144,7 @@ const menuByRole: Record<Role, NavItem[]> = {
       children: [
         { href: "/admin/exam-schedules", label: "Quản lý Đợt thi", icon: CalendarDays },
         { href: "/admin/exam-schedules/swap-requests", label: "Duyệt đổi ca coi thi", icon: ArrowLeftRight },
+        { href: "/teacher/omr-grader", label: "Quét phiếu trắc nghiệm", icon: ScanLine },
       ],
     },
     { href: "/bgh/teachers", label: "Giáo viên", icon: UsersRound },
@@ -183,6 +186,7 @@ const menuByRole: Record<Role, NavItem[]> = {
     { href: "/teacher/homeroom/grades", label: "Điểm số lớp chủ nhiệm", icon: FileSpreadsheet },
     { href: "/teacher/homeroom/activity-book", label: "SỔ SH GVCN", icon: BookOpenCheck },
     { href: "/teacher/exam-duty", label: "Lịch coi thi của tôi", icon: CalendarClock },
+    { href: "/teacher/omr-grader", label: "Quét phiếu trắc nghiệm", icon: ScanLine },
     { href: "/totruong/leave-requests", label: "Đơn nghỉ phép", icon: CalendarClock },
     { href: "/totruong/evaluations", label: "Đánh giá chuyên môn", icon: ClipboardCheck },
     {
@@ -211,6 +215,7 @@ const menuByRole: Record<Role, NavItem[]> = {
     { href: "/teacher/homeroom/grades", label: "Điểm số lớp chủ nhiệm", icon: FileSpreadsheet },
     { href: "/teacher/homeroom/activity-book", label: "SỔ SH GVCN", icon: BookOpenCheck },
     { href: "/teacher/exam-duty", label: "Lịch coi thi của tôi", icon: CalendarClock },
+    { href: "/teacher/omr-grader", label: "Quét phiếu trắc nghiệm", icon: ScanLine },
     { href: "/teacher/availability", label: "Đăng ký giờ trống", icon: BookOpenCheck },
     { href: "/teacher/leave-requests", label: "Đơn nghỉ phép", icon: CalendarClock },
     { href: "/teacher/evaluations", label: "Kết quả đánh giá", icon: Star },
@@ -253,6 +258,7 @@ const hrefToFeatureKey: Record<string, FeatureKey> = {
   "/teacher/attendance": "teacher_attendance",
   "/teacher/payroll": "teacher_payroll",
   "/teacher/evaluations": "teacher_evaluations",
+  "/teacher/omr-grader": "teacher_omr_grader",
 };
 
 const roleLabel: Record<Role, string> = {

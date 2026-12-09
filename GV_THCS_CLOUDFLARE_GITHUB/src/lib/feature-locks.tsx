@@ -24,7 +24,8 @@ export type FeatureKey =
   | "teacher_exam_duty"
   | "teacher_attendance"
   | "teacher_payroll"
-  | "teacher_evaluations";
+  | "teacher_evaluations"
+  | "teacher_omr_grader";
 
 export type FeatureCategory = "chu_nhiem" | "thi_dua" | "chuyen_mon";
 
@@ -153,6 +154,13 @@ export const FEATURE_DEFINITIONS: FeatureDefinition[] = [
     label: "Kết quả đánh giá chuyên môn",
     description: "Xem kết quả đánh giá chuyên môn giáo viên đã được công bố.",
     path: "/teacher/evaluations",
+    category: "chuyen_mon",
+  },
+  {
+    key: "teacher_omr_grader",
+    label: "Quét phiếu trắc nghiệm (OMR)",
+    description: "Tạo đề thi theo môn & mã đề, xuất phiếu tô 10–50 câu và chấm bài bằng camera.",
+    path: "/teacher/omr-grader",
     category: "chuyen_mon",
   },
 ];
