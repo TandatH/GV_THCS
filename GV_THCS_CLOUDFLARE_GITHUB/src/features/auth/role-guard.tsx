@@ -1,11 +1,12 @@
 "use client";
 
 import type { Role } from "@school/shared";
-import { Loader2, LogOut } from "lucide-react";
+import { LogOut } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect } from "react";
 
 import { AppLogo } from "@/components/app-logo";
+import { ConnectionSplash } from "@/components/connection-splash";
 import { Button, Card } from "@/components/ui";
 
 import { useAuth } from "./use-auth";
@@ -31,17 +32,13 @@ export function RoleGuard({
 
   if (loading || !user) {
     return (
-      <main className="grid min-h-screen place-items-center bg-background p-6">
-        <div className="flex flex-col items-center gap-3 text-sm font-medium text-muted-foreground">
-          <div className="relative flex h-14 w-14 items-center justify-center overflow-hidden rounded-2xl bg-white p-1 shadow-md border border-slate-100">
-            <AppLogo className="h-full w-full object-contain" />
-          </div>
-          <div className="flex items-center gap-2 mt-2">
-            <Loader2 className="h-4 w-4 animate-spin text-primary" />
-            <span>Đang kiểm tra phiên làm việc…</span>
-          </div>
-        </div>
-      </main>
+      <ConnectionSplash
+        statusText={
+          loading
+            ? "Đang kiểm tra phiên làm việc…"
+            : "Đang chuyển đến trang đăng nhập…"
+        }
+      />
     );
   }
 
