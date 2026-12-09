@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { type FormEvent, useEffect, useState } from "react";
 
 import { AppLogo } from "@/components/app-logo";
+import { ConnectionSplash } from "@/components/connection-splash";
 import { Button, Input, Label } from "@/components/ui";
 import { dashboardPathForRole } from "@/features/auth/auth-provider";
 import { useAuth } from "@/features/auth/use-auth";
@@ -23,6 +24,18 @@ export default function LoginPage() {
   useEffect(() => {
     if (!loading && user && role) router.replace(dashboardPathForRole(role, claims));
   }, [loading, role, claims, router, user]);
+
+  if (loading || (user && role)) {
+    return (
+      <ConnectionSplash
+        statusText={
+          user && role
+            ? "Đang vào không gian làm việc…"
+            : "Đang kết nối đến hệ thống…"
+        }
+      />
+    );
+  }
 
   async function submitEmailLogin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
