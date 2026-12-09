@@ -6,13 +6,18 @@ import { useCallback, useEffect, useState } from "react";
 import { AppLogo } from "@/components/app-logo";
 import { SAINTS_INSPIRATION } from "@/data/saints-inspiration";
 
+export const SPLASH_HOLD_SECONDS = 10;
+export const SPLASH_SEEN_KEY = "fma_splash_seen";
+
 type ConnectionSplashProps = {
   /** Thông báo trạng thái kết nối hiện tại */
   statusText?: string;
-  /** Hiển thị nút vào hệ thống ngay (ví dụ ở trang khởi động /) */
+  /** Hiển thị nút vào hệ thống ngay */
   onContinue?: () => void;
   /** Nhãn nút tiếp tục */
   continueLabel?: string;
+  /** Số giây đếm ngược còn lại trước khi tự động vào hệ thống */
+  countdownSeconds?: number | null;
   /** Tự động chuyển đổi câu trích dẫn nếu chờ lâu (ms), 0 để tắt */
   autoRotateMs?: number;
 };
@@ -21,6 +26,7 @@ export function ConnectionSplash({
   statusText = "Đang kết nối hệ thống…",
   onContinue,
   continueLabel = "Vào hệ thống ngay",
+  countdownSeconds = null,
   autoRotateMs = 8000,
 }: ConnectionSplashProps) {
   // Khởi tạo mặc định là Thánh Gioan Bosco (index 0) để tránh hydration mismatch
@@ -32,7 +38,7 @@ export function ConnectionSplash({
   const quote = saint.quotes[quoteIndex % saint.quotes.length] ?? saint.quotes[0];
   const scripture = saint.scriptures[scriptureIndex % saint.scriptures.length] ?? saint.scriptures[0];
 
-  // Chọn ngẫu nhiên vị Thánh, câu Lời Chúa & lời dạy sau khi mount (ưu tiên Thánh Gioan Bosco & Đức Mẹ)
+  // Chọn ngẫu nhiên vị Thánh, câu Lời Chúa & lời dạy sau khi mount (ưu tiên Thánh Gioan Bosco)
   useEffect(() => {
     const roll = Math.random();
     const initialSaint =
@@ -76,6 +82,11 @@ export function ConnectionSplash({
     return () => window.clearInterval(timer);
   }, [autoRotateMs, handleNextInspiration]);
 
+  const badgeText =
+    countdownSeconds !== null && countdownSeconds > 0
+      ? `${statusText} (${countdownSeconds}s)`
+      : statusText;
+
   return (
     <main className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-gradient-to-br from-slate-950 via-[#0f1f3d] to-[#1a2b4c] px-4 py-6 text-slate-100 sm:px-6 sm:py-8">
       {/* Ánh sáng nền nhẹ nhàng gợi không gian tĩnh lặng */}
@@ -110,10 +121,10 @@ export function ConnectionSplash({
             className="inline-flex items-center gap-2.5 rounded-full border border-amber-300/25 bg-amber-500/10 px-3.5 py-1.5 text-xs font-medium text-amber-100 sm:text-sm"
           >
             <progress
-              aria-label={statusText}
+              aria-label={badgeText}
               className="loading-spinner"
             />
-            <span>{statusText}</span>
+            <span>{badgeText}</span>
           </div>
         </header>
 
@@ -130,10 +141,10 @@ export function ConnectionSplash({
                 <div className="relative h-56 w-56 overflow-hidden rounded-2xl border-2 border-amber-300/70 bg-slate-900 shadow-xl sm:h-64 sm:w-64">
                   <img
                     key={saint.id}
-                    src={saint.image}
+                    src={saint.image.src}
                     alt={`Chân dung ${saint.name}`}
-                    width={480}
-                    height={480}
+                    width={512}
+                    height={512}
                     fetchPriority="high"
                     className="h-full w-full object-cover object-top transition-opacity duration-300"
                   />
@@ -184,7 +195,7 @@ export function ConnectionSplash({
                       </button>
                     </div>
                   </div>
-                  <blockquote className="mt-3 font-serif text-base italic leading-relaxed text-slate-800 sm:text-[17px]">
+                  <blockquote className="mt-3 text-base italic leading-relaxed text-slate-800 sm:text-[17px]">
                     “{scripture.text}”
                   </blockquote>
                 </div>
@@ -234,7 +245,12 @@ export function ConnectionSplash({
                     onClick={onContinue}
                     className="inline-flex items-center gap-2 rounded-xl bg-blue-700 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 sm:text-sm"
                   >
-                    <span>{continueLabel}</span>
+                    <span>
+                      {continueLabel}
+                      {countdownSeconds !== null && countdownSeconds > 0
+                        ? ` (${countdownSeconds}s)`
+                        : ""}
+                    </span>
                     <ArrowRight className="h-4 w-4" />
                   </button>
                 ) : null}
@@ -263,7 +279,7 @@ export function ConnectionSplash({
                 }`}
               >
                 <img
-                  src={item.image}
+                  src={item.image.src}
                   alt={item.name}
                   width={40}
                   height={40}

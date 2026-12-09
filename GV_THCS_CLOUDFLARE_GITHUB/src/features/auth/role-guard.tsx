@@ -3,10 +3,14 @@
 import type { Role } from "@school/shared";
 import { LogOut } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { AppLogo } from "@/components/app-logo";
-import { ConnectionSplash } from "@/components/connection-splash";
+import {
+  ConnectionSplash,
+  SPLASH_HOLD_SECONDS,
+  SPLASH_SEEN_KEY,
+} from "@/components/connection-splash";
 import { Button, Card } from "@/components/ui";
 
 import { useAuth } from "./use-auth";
@@ -22,22 +26,63 @@ export function RoleGuard({
   const { loading, role, user, authError, signOutUser } = useAuth();
   const allowed = role !== null && allowedRoles.includes(role);
 
-  useEffect(() => {
-    if (!loading && !user) router.replace("/login");
-  }, [loading, router, user]);
+  const [splashDone, setSplashDone] = useState(false);
+  const [secondsLeft, setSecondsLeft] = useState(SPLASH_HOLD_SECONDS);
 
   useEffect(() => {
-    if (!loading && user && role && !allowed) router.replace("/unauthorized");
-  }, [allowed, loading, role, router, user]);
+    try {
+      if (window.sessionStorage.getItem(SPLASH_SEEN_KEY) === "1") {
+        setSplashDone(true);
+        setSecondsLeft(0);
+      }
+    } catch {
+      // Bỏ qua nếu trình duyệt chặn sessionStorage
+    }
+  }, []);
 
-  if (loading || !user) {
+  const completeSplash = useCallback(() => {
+    try {
+      window.sessionStorage.setItem(SPLASH_SEEN_KEY, "1");
+    } catch {
+      // Bỏ qua nếu trình duyệt chặn sessionStorage
+    }
+    setSecondsLeft(0);
+    setSplashDone(true);
+  }, []);
+
+  useEffect(() => {
+    if (splashDone) return;
+    if (secondsLeft <= 0) {
+      if (!loading) completeSplash();
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [splashDone, secondsLeft, loading, completeSplash]);
+
+  useEffect(() => {
+    if (splashDone && !loading && !user) router.replace("/login");
+  }, [splashDone, loading, router, user]);
+
+  useEffect(() => {
+    if (splashDone && !loading && user && role && !allowed) router.replace("/unauthorized");
+  }, [splashDone, allowed, loading, role, router, user]);
+
+  if (!splashDone || loading || !user) {
     return (
       <ConnectionSplash
         statusText={
           loading
             ? "Đang kiểm tra phiên làm việc…"
-            : "Đang chuyển đến trang đăng nhập…"
+            : user
+              ? "Kết nối thành công — Chuẩn bị vào hệ thống"
+              : "Đang chuyển đến trang đăng nhập"
         }
+        countdownSeconds={!splashDone ? secondsLeft : null}
+        onContinue={!loading ? completeSplash : undefined}
+        continueLabel={user ? "Vào hệ thống ngay" : "Đến trang đăng nhập"}
       />
     );
   }

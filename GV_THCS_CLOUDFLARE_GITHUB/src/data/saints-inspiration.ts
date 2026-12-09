@@ -1,3 +1,16 @@
+import type { StaticImageData } from "next/image";
+
+import carloAcutisImg from "../../public/saints/carlo-acutis.jpg";
+import dominicoSavioImg from "../../public/saints/dominico-savio.jpg";
+import ducMePhuHoImg from "../../public/saints/duc-me-phu-ho.jpg";
+import gioanBoscoImg from "../../public/saints/gioan-bosco.jpg";
+import lauraVicunaImg from "../../public/saints/laura-vicuna.jpg";
+import mariaMazzarelloImg from "../../public/saints/maria-mazzarello.jpg";
+import phanxicoSalesioImg from "../../public/saints/phanxico-salesio.jpg";
+import teresaHaiDongGiesuImg from "../../public/saints/teresa-hai-dong-giesu.jpg";
+import thanhGiuseImg from "../../public/saints/thanh-giuse.jpg";
+import tomaAquinoImg from "../../public/saints/toma-aquino.jpg";
+
 export type SaintQuote = {
   text: string;
   context?: string;
@@ -15,7 +28,7 @@ export type SaintInspiration = {
   shortName: string;
   title: string;
   feastDay: string;
-  image: string;
+  image: StaticImageData;
   accentColor: string;
   scriptures: readonly ScriptureVerse[];
   quotes: readonly SaintQuote[];
@@ -28,7 +41,7 @@ export const SAINTS_INSPIRATION: readonly SaintInspiration[] = [
     shortName: "Thánh Gioan Bosco",
     title: "Cha và Thầy của giới trẻ — Đấng Sáng Lập Gia đình Salêdiêng",
     feastDay: "Lễ kính: 31/01",
-    image: "/saints/gioan-bosco.jpg",
+    image: gioanBoscoImg,
     accentColor: "from-blue-700 to-indigo-800",
     scriptures: [
       {
@@ -86,7 +99,7 @@ export const SAINTS_INSPIRATION: readonly SaintInspiration[] = [
     shortName: "Đức Mẹ Phù Hộ",
     title: "Mẹ và Nữ Vương Gia đình Salêdiêng — Dòng Con Đức Mẹ Phù Hộ (FMA)",
     feastDay: "Lễ trọng: 24/05",
-    image: "/saints/duc-me-phu-ho.jpg",
+    image: ducMePhuHoImg,
     accentColor: "from-sky-600 to-blue-800",
     scriptures: [
       {
@@ -131,7 +144,7 @@ export const SAINTS_INSPIRATION: readonly SaintInspiration[] = [
     shortName: "Mẹ Mazzarello",
     title: "Đồng Sáng Lập Dòng Con Đức Mẹ Phù Hộ (FMA)",
     feastDay: "Lễ kính: 13/05",
-    image: "/saints/maria-mazzarello.jpg",
+    image: mariaMazzarelloImg,
     accentColor: "from-cyan-700 to-blue-800",
     scriptures: [
       {
@@ -180,7 +193,7 @@ export const SAINTS_INSPIRATION: readonly SaintInspiration[] = [
     shortName: "Thánh Đôminicô Saviô",
     title: "Học trò xuất sắc của Thánh Gioan Bosco — Bổn mạng thiếu nhi & học sinh",
     feastDay: "Lễ kính: 06/05",
-    image: "/saints/dominico-savio.jpg",
+    image: dominicoSavioImg,
     accentColor: "from-amber-600 to-orange-700",
     scriptures: [
       {
@@ -229,7 +242,7 @@ export const SAINTS_INSPIRATION: readonly SaintInspiration[] = [
     shortName: "Chân phước Laura",
     title: "Thiếu nữ Salêdiêng — Học sinh của các Sơ FMA, mẫu gương hiếu thảo",
     feastDay: "Lễ nhớ: 22/01",
-    image: "/saints/laura-vicuna.jpg",
+    image: lauraVicunaImg,
     accentColor: "from-rose-600 to-pink-700",
     scriptures: [
       {
@@ -274,7 +287,7 @@ export const SAINTS_INSPIRATION: readonly SaintInspiration[] = [
     shortName: "Thánh Phanxicô Salêsiô",
     title: "Quan thầy Gia đình Salêdiêng — Tiến sĩ Hội Thánh về lòng hiền hậu",
     feastDay: "Lễ kính: 24/01",
-    image: "/saints/phanxico-salesio.jpg",
+    image: phanxicoSalesioImg,
     accentColor: "from-violet-700 to-purple-900",
     scriptures: [
       {
@@ -323,7 +336,7 @@ export const SAINTS_INSPIRATION: readonly SaintInspiration[] = [
     shortName: "Thánh Giuse",
     title: "Bạn trăm năm Đức Maria — Bổn mạng các nhà giáo dục và người lao động",
     feastDay: "Lễ trọng: 19/03",
-    image: "/saints/thanh-giuse.jpg",
+    image: thanhGiuseImg,
     accentColor: "from-amber-700 to-yellow-800",
     scriptures: [
       {
@@ -368,7 +381,7 @@ export const SAINTS_INSPIRATION: readonly SaintInspiration[] = [
     shortName: "Thánh Têrêsa",
     title: "Tiến sĩ Hội Thánh — Con đường nhỏ của tình yêu và sự phó thác",
     feastDay: "Lễ nhớ: 01/10",
-    image: "/saints/teresa-hai-dong-giesu.jpg",
+    image: teresaHaiDongGiesuImg,
     accentColor: "from-pink-600 to-rose-800",
     scriptures: [
       {
@@ -417,7 +430,7 @@ export const SAINTS_INSPIRATION: readonly SaintInspiration[] = [
     shortName: "Thánh Carlo Acutis",
     title: "Vị Thánh trẻ thời đại số — Người bạn đồng hành của học sinh hôm nay",
     feastDay: "Lễ nhớ: 12/10",
-    image: "/saints/carlo-acutis.jpg",
+    image: carloAcutisImg,
     accentColor: "from-red-600 to-amber-700",
     scriptures: [
       {
@@ -466,7 +479,7 @@ export const SAINTS_INSPIRATION: readonly SaintInspiration[] = [
     shortName: "Thánh Tôma Aquinô",
     title: "Tiến sĩ Thiên Thần — Quan thầy các trường học, giáo viên và học sinh",
     feastDay: "Lễ nhớ: 28/01",
-    image: "/saints/toma-aquino.jpg",
+    image: tomaAquinoImg,
     accentColor: "from-slate-700 to-blue-900",
     scriptures: [
       {
