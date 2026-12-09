@@ -42,6 +42,7 @@ import {
   Table2,
   Trash2,
   Unlock,
+  Upload,
   User,
   X,
   XCircle,
@@ -52,6 +53,7 @@ import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { PageHeader } from "@/components/page-header";
+import { ScheduleImportModal } from "@/components/schedules/schedule-import-modal";
 import { Shell } from "@/components/shell";
 import { Badge, Button, Card, EmptyState, Input, Label, Modal, Skeleton } from "@/components/ui";
 import { RoleGuard } from "@/features/auth/role-guard";
@@ -644,6 +646,7 @@ export default function SchedulesPage() {
   const [showAvailabilitySection, setShowAvailabilitySection] = useState(true);
 
   // Export states
+  const [importModalOpen, setImportModalOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [exportWeekStart, setExportWeekStart] = useState(currentMonday());
   const [exportClassId, setExportClassId] = useState("");
@@ -2141,6 +2144,16 @@ export default function SchedulesPage() {
                   <a href="/admin/ai-scheduler/"><Sparkles className="h-4 w-4 text-amber-500" />AI xếp lịch</a>
                 </Button>
               ) : null}
+
+              <Button
+                variant="secondary"
+                onClick={() => setImportModalOpen(true)}
+                className="border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100 font-semibold gap-1.5 shadow-xs"
+                title="Tải file mẫu Excel và nhập thời khóa biểu hàng loạt"
+              >
+                <Upload className="h-4 w-4 text-emerald-600" />
+                Nhập Excel
+              </Button>
 
               <Button onClick={() => openCreate()}><CalendarPlus className="h-4 w-4" />Tạo lịch dạy</Button>
             </div>
@@ -3946,6 +3959,30 @@ export default function SchedulesPage() {
             ) : null}
           </div>
         </Modal>
+
+        <ScheduleImportModal
+          open={importModalOpen}
+          onOpenChange={setImportModalOpen}
+          defaultWeekStart={selectedWeek}
+          semesters={semesters}
+          classes={classes}
+          subjects={subjects}
+          teachers={teachers}
+          rooms={rooms}
+          campuses={campuses}
+          departments={departments}
+          timeSlots={timeSlots}
+          scope={{
+            role,
+            bghSchoolLevel,
+            managerDepartmentId,
+          }}
+          onImported={(importedWeek) => {
+            if (importedWeek && importedWeek !== selectedWeek) {
+              setSelectedWeek(importedWeek);
+            }
+          }}
+        />
       </Shell>
     </RoleGuard>
   );
