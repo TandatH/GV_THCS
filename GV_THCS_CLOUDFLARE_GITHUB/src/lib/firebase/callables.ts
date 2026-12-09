@@ -701,3 +701,69 @@ export async function moveExamStudentAssignment(input: {
   return (await moveExamStudentAssignmentCallable(input)).data;
 }
 
+// =========================================================================
+// Chấm công bằng mã QR cố định + GPS
+// =========================================================================
+
+export type AttendanceQrConfig = {
+  configured?: boolean;
+  enabled: boolean;
+  qrCode: string;
+  locationName: string;
+  latitude: number | null;
+  longitude: number | null;
+  radiusMeters: number;
+};
+
+export type SaveAttendanceQrConfigInput = {
+  enabled: boolean;
+  qrCode: string;
+  locationName: string;
+  latitude: number;
+  longitude: number;
+  radiusMeters: number;
+};
+
+export type TeacherQrGpsCheckinInput = {
+  qrCode: string;
+  latitude: number;
+  longitude: number;
+  accuracy?: number;
+};
+
+export type TeacherQrGpsCheckinResult = {
+  ok: boolean;
+  hasSchedulesToday: boolean;
+  date: string;
+  timeLabel: string;
+  distanceMeters: number;
+  locationName: string;
+  confirmedCount: number;
+  alreadyConfirmedCount: number;
+  totalPeriodsConfirmed: number;
+  confirmedSchedules: Array<{
+    scheduleId: string;
+    className: string;
+    subjectName: string;
+    periodLabel: string;
+    periodCount: number;
+  }>;
+  message: string;
+};
+
+const getAttendanceQrConfigCallable = callable<Record<string, never>, AttendanceQrConfig>("getAttendanceQrConfig");
+export async function getAttendanceQrConfig() {
+  return (await getAttendanceQrConfigCallable({})).data;
+}
+
+const saveAttendanceQrConfigCallable = callable<SaveAttendanceQrConfigInput, AttendanceQrConfig & { ok: boolean }>("saveAttendanceQrConfig");
+export async function saveAttendanceQrConfig(input: SaveAttendanceQrConfigInput) {
+  return (await saveAttendanceQrConfigCallable(input)).data;
+}
+
+const teacherQrGpsCheckinCallable = callable<TeacherQrGpsCheckinInput, TeacherQrGpsCheckinResult>("teacherQrGpsCheckin");
+export async function teacherQrGpsCheckin(input: TeacherQrGpsCheckinInput) {
+  return (await teacherQrGpsCheckinCallable(input)).data;
+}
+
+
