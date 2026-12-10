@@ -6,6 +6,8 @@ import {
   Camera,
   CheckCircle2,
   ClipboardList,
+  Cloud,
+  CloudOff,
   Download,
   Eye,
   FileSpreadsheet,
@@ -15,6 +17,7 @@ import {
   Search,
   Sparkles,
   Trash2,
+  Users,
   Wand2,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -38,7 +41,19 @@ import { useAuth } from "@/features/auth/use-auth";
 import { AdminFeatureLockButton, FeatureLockGuard } from "@/lib/feature-locks";
 import { firestore } from "@/lib/firebase/client";
 import { exportOmrResultsExcel } from "@/lib/omr/excel-export";
-import { loadOmrExams, loadOmrResults, saveOmrExams, saveOmrResults } from "@/lib/omr/storage";
+import {
+  deleteOmrExamCloud,
+  deleteOmrResultCloud,
+  loadOmrExams,
+  loadOmrResults,
+  saveOmrExams,
+  saveOmrResultCloud,
+  saveOmrResults,
+  subscribeOmrExamsCloud,
+  subscribeOmrResultsCloud,
+  upsertOmrExamCloud,
+  type OmrSyncState,
+} from "@/lib/omr/storage";
 import { OMR_TEMPLATE_LIST, OMR_TEMPLATES, parseAnswerKeyString } from "@/lib/omr/templates";
 import {
   ANSWER_CHOICES,
@@ -72,6 +87,7 @@ export default function TeacherOmrGraderPage() {
   const [exams, setExams] = useState<OmrExam[]>([]);
   const [results, setResults] = useState<OmrGradedResult[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const [syncState, setSyncState] = useState<OmrSyncState>("connecting");
 
   const [subjectOptions, setSubjectOptions] = useState<string[]>(DEFAULT_SUBJECT_SUGGESTIONS);
   const [students, setStudents] = useState<OmrStudentRef[]>([]);
@@ -102,20 +118,41 @@ export default function TeacherOmrGraderPage() {
   const [filterCode, setFilterCode] = useState("all");
   const [inspectResult, setInspectResult] = useState<OmrGradedResult | null>(null);
 
-  // Load persisted exams & results
+  // Load cached local data immediately, then subscribe to Firestore real-time cloud sync (PC <-> Phone)
   useEffect(() => {
     const savedExams = loadOmrExams(uid);
     const savedResults = loadOmrResults(uid);
     setExams(savedExams);
     setResults(savedResults);
     if (savedExams.length > 0) {
-      setSelectedExamId(savedExams[0].id);
-      setSelectedExamCode(savedExams[0].examCodes[0]?.code ?? "");
+      setSelectedExamId((prev) => prev || savedExams[0].id);
+      setSelectedExamCode((prev) => prev || (savedExams[0].examCodes[0]?.code ?? ""));
     }
     setLoaded(true);
+
+    const unsubExams = subscribeOmrExamsCloud(
+      uid,
+      (cloudExams) => {
+        setExams(cloudExams);
+        setSelectedExamId((prev) => {
+          if (prev && cloudExams.some((e) => e.id === prev)) return prev;
+          return cloudExams[0]?.id ?? "";
+        });
+      },
+      setSyncState,
+    );
+
+    const unsubResults = subscribeOmrResultsCloud(uid, (cloudResults) => {
+      setResults(cloudResults);
+    });
+
+    return () => {
+      unsubExams();
+      unsubResults();
+    };
   }, [uid]);
 
-  // Persist on changes
+  // Keep localStorage cache in sync
   useEffect(() => {
     if (!loaded) return;
     saveOmrExams(uid, exams);
@@ -263,7 +300,8 @@ export default function TeacherOmrGraderPage() {
     setNewTitle("");
     setNewClassName("");
     setNewInitialCode("101");
-    toast.success(`Đã tạo bài kiểm tra "${title}" (${OMR_TEMPLATES[newTemplateId].label}).`);
+    void upsertOmrExamCloud(uid, created);
+    toast.success(`Đã tạo & đồng bộ bài kiểm tra "${title}" (${OMR_TEMPLATES[newTemplateId].label}).`);
   };
 
   const handleDeleteExam = (examId: string) => {
@@ -272,6 +310,7 @@ export default function TeacherOmrGraderPage() {
     if (!window.confirm(`Xóa bài kiểm tra "${target.title}" và toàn bộ bảng điểm liên quan?`)) {
       return;
     }
+    const relatedIds = results.filter((r) => r.examId === examId).map((r) => r.id);
     const nextExams = exams.filter((e) => e.id !== examId);
     setExams(nextExams);
     setResults((prev) => prev.filter((r) => r.examId !== examId));
@@ -279,18 +318,18 @@ export default function TeacherOmrGraderPage() {
       setSelectedExamId(nextExams[0]?.id ?? "");
       setSelectedExamCode(nextExams[0]?.examCodes[0]?.code ?? "");
     }
+    void deleteOmrExamCloud(uid, examId, relatedIds);
     toast.success("Đã xóa bài kiểm tra.");
   };
 
   const updateSelectedExam = (updater: (exam: OmrExam) => OmrExam) => {
     if (!selectedExam) return;
-    setExams((prev) =>
-      prev.map((ex) =>
-        ex.id === selectedExam.id
-          ? { ...updater(ex), updatedAt: new Date().toISOString() }
-          : ex,
-      ),
-    );
+    const updatedExam: OmrExam = {
+      ...updater(selectedExam),
+      updatedAt: new Date().toISOString(),
+    };
+    setExams((prev) => prev.map((ex) => (ex.id === selectedExam.id ? updatedExam : ex)));
+    void upsertOmrExamCloud(uid, updatedExam);
   };
 
   const handleAddExamCode = () => {
@@ -388,10 +427,12 @@ export default function TeacherOmrGraderPage() {
 
   const handleSaveScanResult = (record: OmrGradedResult) => {
     setResults((prev) => [record, ...prev]);
+    void saveOmrResultCloud(uid, record);
   };
 
   const handleDeleteResult = (resultId: string) => {
     setResults((prev) => prev.filter((r) => r.id !== resultId));
+    void deleteOmrResultCloud(uid, resultId);
     toast.success("Đã xóa bài chấm khỏi bảng điểm.");
   };
 
@@ -455,6 +496,23 @@ export default function TeacherOmrGraderPage() {
             description="Tạo đề thi theo môn học & mã đề, xuất mẫu phiếu tô trắc nghiệm 10–50 câu chuẩn A4, mở camera quét chấm điểm tức thì và xuất bảng điểm Excel."
             actions={
               <div className="flex flex-wrap items-center gap-2">
+                {syncState === "synced" ? (
+                  <Badge tone="success" className="gap-1.5">
+                    <Cloud className="h-3.5 w-3.5" />
+                    Đã đồng bộ Máy tính ↔ Điện thoại
+                  </Badge>
+                ) : (
+                  <Badge tone="warning" className="gap-1.5">
+                    <CloudOff className="h-3.5 w-3.5" />
+                    Đang lưu cục bộ (chưa đồng bộ)
+                  </Badge>
+                )}
+                {students.length > 0 ? (
+                  <Badge tone="info" className="gap-1.5">
+                    <Users className="h-3.5 w-3.5" />
+                    {students.length} HS (HSXXXX → XXXX)
+                  </Badge>
+                ) : null}
                 <AdminFeatureLockButton featureKey="teacher_omr_grader" />
                 <Button variant="primary" onClick={() => setCreateOpen(true)}>
                   <Plus className="h-4 w-4" />
