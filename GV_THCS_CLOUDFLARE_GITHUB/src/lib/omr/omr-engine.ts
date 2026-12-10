@@ -21,8 +21,18 @@ export type QuadCorners = {
   mr?: Point2D;
 };
 
+export type AlignmentStatus =
+  | "searching"
+  | "too_small"
+  | "clipped"
+  | "tilted"
+  | "ready";
+
 export type FiducialDetectionResult = {
   found: boolean;
+  isStraight: boolean;
+  alignmentStatus: AlignmentStatus;
+  alignmentMessage: string;
   anchorCount: 0 | 4 | 6;
   corners: QuadCorners | null;
   candidateCount: number;
@@ -71,7 +81,17 @@ export function detectFiducialCorners(
         : source.height;
 
   if (!srcW || !srcH) {
-    return { found: false, anchorCount: 0, corners: null, candidateCount: 0, width: 0, height: 0 };
+    return {
+      found: false,
+      isStraight: false,
+      alignmentStatus: "searching",
+      alignmentMessage: "Chưa thấy đủ 4 góc định vị phiếu",
+      anchorCount: 0,
+      corners: null,
+      candidateCount: 0,
+      width: 0,
+      height: 0,
+    };
   }
 
   // Downscale to max 720px on longest side for fast, consistent detection
@@ -85,7 +105,17 @@ export function detectFiducialCorners(
   workCanvas.height = h;
   const ctx = workCanvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) {
-    return { found: false, anchorCount: 0, corners: null, candidateCount: 0, width: srcW, height: srcH };
+    return {
+      found: false,
+      isStraight: false,
+      alignmentStatus: "searching",
+      alignmentMessage: "Chưa thấy đủ 4 góc định vị phiếu",
+      anchorCount: 0,
+      corners: null,
+      candidateCount: 0,
+      width: srcW,
+      height: srcH,
+    };
   }
   ctx.drawImage(source, 0, 0, w, h);
   const imgData = ctx.getImageData(0, 0, w, h);
@@ -253,6 +283,9 @@ export function detectFiducialCorners(
   if (candidates.length < 4) {
     return {
       found: false,
+      isStraight: false,
+      alignmentStatus: "searching",
+      alignmentMessage: "Đưa đầy đủ 4 góc ô vuông đen của phiếu vào khung hình",
       anchorCount: 0,
       corners: null,
       candidateCount: candidates.length,
@@ -287,6 +320,9 @@ export function detectFiducialCorners(
   if (uniqueIds.size < 4) {
     return {
       found: false,
+      isStraight: false,
+      alignmentStatus: "searching",
+      alignmentMessage: "Chưa thấy đủ 4 góc định vị phiếu",
       anchorCount: 0,
       corners: null,
       candidateCount: candidates.length,
@@ -306,6 +342,9 @@ export function detectFiducialCorners(
   if (avgW < w * 0.25 || avgH < h * 0.25) {
     return {
       found: false,
+      isStraight: false,
+      alignmentStatus: "too_small",
+      alignmentMessage: "Đưa camera lại gần phiếu hơn để đọc rõ các ô tô",
       anchorCount: 0,
       corners: null,
       candidateCount: candidates.length,
@@ -319,6 +358,9 @@ export function detectFiducialCorners(
   if (wRatio < 0.65 || hRatio < 0.65) {
     return {
       found: false,
+      isStraight: false,
+      alignmentStatus: "tilted",
+      alignmentMessage: "Phiếu đang bị nghiêng nhiều — giữ máy thẳng song song mặt bàn",
       anchorCount: 0,
       corners: null,
       candidateCount: candidates.length,
@@ -331,12 +373,53 @@ export function detectFiducialCorners(
   if (quadAspect < 0.45 || quadAspect > 1.45) {
     return {
       found: false,
+      isStraight: false,
+      alignmentStatus: "tilted",
+      alignmentMessage: "Khung phiếu chưa vuông góc — căn lại 4 góc cho thẳng",
       anchorCount: 0,
       corners: null,
       candidateCount: candidates.length,
       width: srcW,
       height: srcH,
     };
+  }
+
+  // Strict straightness & completeness verification (for auto-capture gating)
+  const marginX = w * 0.015;
+  const marginY = h * 0.015;
+  const isClipped = [tl, tr, br, bl].some(
+    (pt) => pt.cx < marginX || pt.cx > w - marginX || pt.cy < marginY || pt.cy > h - marginY,
+  );
+  const isTooSmall = avgW < w * 0.36 || avgH < h * 0.42;
+
+  // Check horizontal & vertical edge straightness (<= 8.5% slope ≈ 4.8 degrees)
+  const topSlope = Math.abs(tr.cy - tl.cy) / Math.max(topW, 1);
+  const botSlope = Math.abs(br.cy - bl.cy) / Math.max(botW, 1);
+  const leftSlope = Math.abs(bl.cx - tl.cx) / Math.max(leftH, 1);
+  const rightSlope = Math.abs(br.cx - tr.cx) / Math.max(rightH, 1);
+
+  const isRectangular =
+    wRatio >= 0.87 &&
+    hRatio >= 0.87 &&
+    topSlope <= 0.09 &&
+    botSlope <= 0.09 &&
+    leftSlope <= 0.09 &&
+    rightSlope <= 0.09 &&
+    quadAspect >= 0.64 &&
+    quadAspect <= 0.98;
+
+  let alignmentStatus: AlignmentStatus = "ready";
+  let alignmentMessage = "4 góc đã thẳng & rõ — đang kiểm tra đủ thông tin...";
+
+  if (isClipped) {
+    alignmentStatus = "clipped";
+    alignmentMessage = "Góc phiếu sát mép màn hình — lùi nhẹ camera để lấy trọn 4 góc";
+  } else if (isTooSmall) {
+    alignmentStatus = "too_small";
+    alignmentMessage = "Phiếu hơi xa — đưa camera lại gần để đọc rõ SBD & đáp án";
+  } else if (!isRectangular) {
+    alignmentStatus = "tilted";
+    alignmentMessage = "Căn thẳng 4 góc song song với khung hình (đang hơi nghiêng/lệch)";
   }
 
   // Try to locate the 2 middle anchors (ML & MR) near dividerY = 0.375 along the left & right edges
@@ -378,6 +461,9 @@ export function detectFiducialCorners(
   const invScale = 1 / scale;
   return {
     found: true,
+    isStraight: alignmentStatus === "ready",
+    alignmentStatus,
+    alignmentMessage,
     anchorCount: hasMiddleAnchors ? 6 : 4,
     corners: {
       tl: { x: tl.cx * invScale, y: tl.cy * invScale },

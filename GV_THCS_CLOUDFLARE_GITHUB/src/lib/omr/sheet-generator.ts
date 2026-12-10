@@ -169,9 +169,9 @@ export async function renderAnswerSheetCanvas(
   // Instructions bar
   ctx.textAlign = "left";
   ctx.fillStyle = "#334155";
-  ctx.font = "16.5px Arial, sans-serif";
+  ctx.font = "16px Arial, sans-serif";
   ctx.fillText(
-    "Lưu ý: Tô kín, đậm ô tròn (SBD, Mã đề và Đáp án) bằng bút chì hoặc mực đen/xanh. Không làm bẩn 6 ô vuông đen định vị ở viền phiếu.",
+    "Lưu ý: Tô kín, đậm ô tròn bằng bút chì/mực đen. Số báo danh: tô 4 số cuối mã HS (VD: HS0125 → tô 0125). Không làm bẩn 6 ô vuông đen định vị.",
     84,
     302,
   );

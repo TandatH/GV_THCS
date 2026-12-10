@@ -22,6 +22,7 @@ import {
   detectFiducialCorners,
   recalculateGradingDetails,
   scanAndGradeSheet,
+  type AlignmentStatus,
   type OmrScanOutput,
   type QuadCorners,
 } from "@/lib/omr/omr-engine";
@@ -29,6 +30,7 @@ import {
   generateSimulatedStudentAnswers,
   renderAnswerSheetCanvas,
 } from "@/lib/omr/sheet-generator";
+import { extractSbdFromStudentCode } from "@/lib/omr/storage";
 import {
   ANSWER_CHOICES,
   type AnswerChoice,
@@ -57,9 +59,9 @@ function matchStudentBySbd(
   students: OmrStudentRef[],
   preferredClass?: string,
 ): OmrStudentRef | null {
-  const digits = sbd.replace(/\D/g, "");
-  if (!digits) return null;
-  const numVal = Number.parseInt(digits, 10);
+  const targetSbd = extractSbdFromStudentCode(sbd);
+  if (!targetSbd) return null;
+  const numVal = Number.parseInt(targetSbd, 10);
   const pref = (preferredClass || "").trim().toLowerCase();
 
   // Prioritize students in the exam's class
@@ -70,23 +72,15 @@ function matchStudentBySbd(
       ]
     : students;
 
-  // 1. Exact studentCode match
-  const exact = ordered.find((s) => s.studentCode.trim() === digits);
-  if (exact) return exact;
+  // 1. Exact HSXXXX -> XXXX match (primary rule: HS0125 -> 0125)
+  const byHsSbd = ordered.find((s) => extractSbdFromStudentCode(s.studentCode) === targetSbd);
+  if (byHsSbd) return byHsSbd;
 
-  // 2. Last 4 digits of studentCode match (e.g. HS20260125 -> 0125)
-  const padded = digits.padStart(4, "0");
-  const last4 = ordered.find((s) => {
-    const sDigits = s.studentCode.replace(/\D/g, "");
-    return sDigits.length > 0 && sDigits.slice(-4).padStart(4, "0") === padded;
-  });
-  if (last4) return last4;
-
-  // 3. Numeric match (e.g. "0012" === "12")
+  // 2. Numeric match fallback (e.g. "0012" === "12")
   if (!Number.isNaN(numVal)) {
     const byNum = ordered.find((s) => {
-      const sDigits = s.studentCode.replace(/\D/g, "");
-      return sDigits.length > 0 && Number.parseInt(sDigits, 10) === numVal;
+      const sSbd = extractSbdFromStudentCode(s.studentCode);
+      return sSbd.length > 0 && Number.parseInt(sSbd, 10) === numVal;
     });
     if (byNum) return byNum;
   }
@@ -137,7 +131,13 @@ export function OmrCameraScanner({
   const [cameraError, setCameraError] = useState("");
   const [facingMode, setFacingMode] = useState<"environment" | "user">("environment");
   const [autoCapture, setAutoCapture] = useState(true);
+  const [requireFullSbd, setRequireFullSbd] = useState(true);
   const [lockedAnchorCount, setLockedAnchorCount] = useState<0 | 4 | 6>(0);
+  const [alignmentStatus, setAlignmentStatus] = useState<AlignmentStatus>("searching");
+  const [alignmentMessage, setAlignmentMessage] = useState(
+    "Đưa đầy đủ 4 góc ô vuông đen của phiếu vào khung hình",
+  );
+  const lastStraightCornersRef = useRef<QuadCorners | null>(null);
 
   // Grading review state
   const [sensitivity, setSensitivity] = useState(0.5);
@@ -177,7 +177,10 @@ export function OmrCameraScanner({
       videoRef.current.srcObject = null;
     }
     stableLockCountRef.current = 0;
+    lastStraightCornersRef.current = null;
     setLockedAnchorCount(0);
+    setAlignmentStatus("searching");
+    setAlignmentMessage("Đưa đầy đủ 4 góc ô vuông đen của phiếu vào khung hình");
     setCameraState("idle");
   }, []);
 
@@ -225,16 +228,19 @@ export function OmrCameraScanner({
         return;
       }
 
-      // Auto-fill SBD & match student from school roster
+      // Auto-fill SBD & match student from school roster (HSXXXX -> XXXX)
       if (output.detectedSbd) {
         const cleanSbd = output.detectedSbd.replace(/\?/g, "");
-        setStudentCode(output.detectedSbd);
         const matched = matchStudentBySbd(cleanSbd, students, exam.className);
         if (matched) {
+          setStudentCode(matched.studentCode);
           setStudentName(matched.fullName);
           setClassName(matched.className || exam.className || "");
-          setMatchedStudentLabel(`${matched.fullName} (${matched.className || "—"})`);
+          setMatchedStudentLabel(
+            `${matched.fullName} (${matched.studentCode} • Lớp ${matched.className || "—"})`,
+          );
         } else {
+          setStudentCode(output.detectedSbd);
           setMatchedStudentLabel("");
         }
       } else {
@@ -330,15 +336,21 @@ export function OmrCameraScanner({
           oCtx.clearRect(0, 0, overlay.width, overlay.height);
 
           const det = detectFiducialCorners(video);
+          setAlignmentStatus(det.alignmentStatus);
+          setAlignmentMessage(det.alignmentMessage);
+
           if (det.found && det.corners) {
             setLockedAnchorCount(det.anchorCount);
-            stableLockCountRef.current += 1;
 
-            // Draw bright green locked polygon connecting the 4 corners (+ 2 middle anchors)
+            // Draw green polygon if strictly straight & ready, amber if tilted/too far/clipped
+            const isReady = det.isStraight;
+            const strokeColor = isReady ? "#10b981" : "#f59e0b";
+            const fillColor = isReady ? "rgba(16, 185, 129, 0.12)" : "rgba(245, 158, 11, 0.10)";
+
             const { tl, tr, br, bl, ml, mr } = det.corners;
-            oCtx.strokeStyle = "#10b981";
+            oCtx.strokeStyle = strokeColor;
             oCtx.lineWidth = Math.max(4, overlay.width * 0.005);
-            oCtx.fillStyle = "rgba(16, 185, 129, 0.12)";
+            oCtx.fillStyle = fillColor;
             oCtx.beginPath();
             oCtx.moveTo(tl.x, tl.y);
             oCtx.lineTo(tr.x, tr.y);
@@ -350,7 +362,6 @@ export function OmrCameraScanner({
             oCtx.fill();
             oCtx.stroke();
 
-            // Draw middle divider line when 6 anchors are locked
             if (ml && mr) {
               oCtx.beginPath();
               oCtx.moveTo(ml.x, ml.y);
@@ -358,8 +369,7 @@ export function OmrCameraScanner({
               oCtx.stroke();
             }
 
-            // Anchor dots (4 or 6)
-            oCtx.fillStyle = "#10b981";
+            oCtx.fillStyle = strokeColor;
             const pts = ml && mr ? [tl, tr, mr, br, bl, ml] : [tl, tr, br, bl];
             for (const pt of pts) {
               oCtx.beginPath();
@@ -367,11 +377,52 @@ export function OmrCameraScanner({
               oCtx.fill();
             }
 
-            if (autoCapture && stableLockCountRef.current >= 3) {
+            if (isReady) {
+              lastStraightCornersRef.current = det.corners;
+              stableLockCountRef.current += 1;
+
+              // Only auto-capture once 4 corners are straight & steady for 3 frames AND full info is readable
+              if (autoCapture && stableLockCountRef.current >= 3) {
+                const snap = document.createElement("canvas");
+                snap.width = video.videoWidth;
+                snap.height = video.videoHeight;
+                const sCtx = snap.getContext("2d");
+                if (sCtx) {
+                  sCtx.drawImage(video, 0, 0, snap.width, snap.height);
+                  const preCheck = scanAndGradeSheet({
+                    source: snap,
+                    templateId: exam.templateId,
+                    answerKey: activeAnswerKey,
+                    maxScore: exam.maxScore,
+                    sensitivity,
+                    manualCorners: det.corners,
+                  });
+
+                  const hasFullSbd = /^\d{4}$/.test(preCheck.detectedSbd);
+                  const hasAnyAnswer = preCheck.details.some(
+                    (d) => d.detected !== null || d.detectedChoices.length > 0,
+                  );
+
+                  if (!requireFullSbd || (hasFullSbd && hasAnyAnswer)) {
+                    stableLockCountRef.current = 0;
+                    processCanvasForGrading(snap, det.corners);
+                  } else if (!hasFullSbd) {
+                    setAlignmentMessage(
+                      "4 góc đã thẳng — giữ yên để camera đọc đủ 4 chữ số SBD...",
+                    );
+                  } else {
+                    setAlignmentMessage(
+                      "4 góc đã thẳng — đang đọc đầy đủ thông tin đáp án...",
+                    );
+                  }
+                }
+              }
+            } else {
+              lastStraightCornersRef.current = null;
               stableLockCountRef.current = 0;
-              captureFromVideo(det.corners);
             }
           } else {
+            lastStraightCornersRef.current = null;
             stableLockCountRef.current = 0;
             setLockedAnchorCount(0);
           }
@@ -385,7 +436,17 @@ export function OmrCameraScanner({
         setCameraError(msg);
       }
     },
-    [autoCapture, captureFromVideo, facingMode, stopCamera],
+    [
+      activeAnswerKey,
+      autoCapture,
+      exam.maxScore,
+      exam.templateId,
+      facingMode,
+      processCanvasForGrading,
+      requireFullSbd,
+      sensitivity,
+      stopCamera,
+    ],
   );
 
   // Handle file upload (photo of answer sheet)
@@ -419,7 +480,7 @@ export function OmrCameraScanner({
       const simAnswers = generateSimulatedStudentAnswers(qCount, activeAnswerKey);
       const sampleStudent = students[0];
       const simSbd = sampleStudent
-        ? sampleStudent.studentCode.replace(/\D/g, "").slice(-4).padStart(4, "0") || "0125"
+        ? extractSbdFromStudentCode(sampleStudent.studentCode) || "0125"
         : "0125";
       const simCode = effectiveExamCode || "101";
 
@@ -632,9 +693,11 @@ export function OmrCameraScanner({
                 <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6">
                   <div
                     className={`relative h-[82%] w-[78%] rounded-xl border-2 border-dashed transition-colors ${
-                      lockedAnchorCount > 0
+                      alignmentStatus === "ready"
                         ? "border-emerald-400 bg-emerald-500/5"
-                        : "border-white/75"
+                        : lockedAnchorCount > 0
+                          ? "border-amber-400 bg-amber-500/5"
+                          : "border-white/75"
                     }`}
                   >
                     {/* 4 Corner + 2 Middle Alignment Markers */}
@@ -645,20 +708,20 @@ export function OmrCameraScanner({
                     <span className="absolute -bottom-1 -left-1 h-7 w-7 border-b-4 border-l-4 border-white" />
                     <span className="absolute -bottom-1 -right-1 h-7 w-7 border-b-4 border-r-4 border-white" />
 
-                    <div className="absolute inset-x-0 -bottom-9 flex justify-center">
+                    <div className="absolute inset-x-0 -bottom-10 flex justify-center px-2">
                       <span
                         className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold shadow ${
-                          lockedAnchorCount > 0
+                          alignmentStatus === "ready"
                             ? "bg-emerald-600 text-white"
-                            : "bg-slate-900/80 text-white"
+                            : lockedAnchorCount > 0
+                              ? "bg-amber-600 text-white"
+                              : "bg-slate-900/85 text-white"
                         }`}
                       >
-                        <Focus className="h-3.5 w-3.5" />
-                        {lockedAnchorCount === 6
-                          ? "Đã khóa 6/6 điểm neo (chống lệch)! Giữ yên để chấm..."
-                          : lockedAnchorCount === 4
-                            ? "Đã khóa 4/6 điểm neo! Giữ yên để chấm..."
-                            : "Đưa 6 ô vuông đen định vị ở viền phiếu vào khung"}
+                        <Focus className="h-3.5 w-3.5 shrink-0" />
+                        {alignmentStatus === "ready"
+                          ? `${lockedAnchorCount === 6 ? "6/6" : "4/4"} góc thẳng ✓ — ${alignmentMessage}`
+                          : alignmentMessage}
                       </span>
                     </div>
                   </div>
@@ -718,15 +781,26 @@ export function OmrCameraScanner({
             {/* Camera Controls Bar */}
             {cameraState === "active" ? (
               <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900 px-4 py-3 text-white">
-                <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-200">
-                  <input
-                    type="checkbox"
-                    checked={autoCapture}
-                    onChange={(e) => setAutoCapture(e.target.checked)}
-                    className="h-4 w-4 rounded border-slate-600 text-primary focus:ring-primary"
-                  />
-                  Tự động chụp khi khóa điểm neo
-                </label>
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={autoCapture}
+                      onChange={(e) => setAutoCapture(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-600 text-primary focus:ring-primary"
+                    />
+                    Tự chụp khi 4 góc thẳng
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={requireFullSbd}
+                      onChange={(e) => setRequireFullSbd(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-600 text-primary focus:ring-primary"
+                    />
+                    Chỉ tự chụp khi đọc đủ 4 số SBD
+                  </label>
+                </div>
 
                 <div className="flex items-center gap-2">
                   <Button
@@ -744,10 +818,16 @@ export function OmrCameraScanner({
                   <Button
                     variant="primary"
                     size="sm"
-                    onClick={() => captureFromVideo(null)}
+                    disabled={alignmentStatus !== "ready"}
+                    title={
+                      alignmentStatus !== "ready"
+                        ? "Hãy căn 4 góc thẳng khung xanh trước khi chụp"
+                        : "Chụp & Chấm ngay"
+                    }
+                    onClick={() => captureFromVideo(lastStraightCornersRef.current)}
                   >
                     <Camera className="h-4 w-4" />
-                    Chụp & Chấm ngay
+                    {alignmentStatus === "ready" ? "Chụp & Chấm ngay" : "Đang căn 4 góc thẳng..."}
                   </Button>
                 </div>
               </div>
@@ -917,11 +997,15 @@ export function OmrCameraScanner({
                     className="h-10 w-full rounded-xl border border-border bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
                   >
                     <option value="">-- Chọn học sinh nếu em quên tô SBD --</option>
-                    {students.map((st) => (
-                      <option key={st.id} value={st.id}>
-                        [{st.studentCode}] {st.fullName} {st.className ? `— Lớp ${st.className}` : ""}
-                      </option>
-                    ))}
+                    {students.map((st) => {
+                      const sbd4 = extractSbdFromStudentCode(st.studentCode);
+                      return (
+                        <option key={st.id} value={st.id}>
+                          [SBD: {sbd4 || "—"} | {st.studentCode}] {st.fullName}{" "}
+                          {st.className ? `— Lớp ${st.className}` : ""}
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
               ) : null}
