@@ -1269,7 +1269,22 @@ export const examSessionStatuses = [
 export const seatingArrangementTypes = [
     "by_class",
     "mixed_grade_abc",
+    "by_average_score_desc",
+    "by_average_score_asc",
+    "balanced_by_average_score",
 ];
+export const seatingArrangementLabels = {
+    mixed_grade_abc: "Trộn ABC toàn khối",
+    by_class: "Theo danh sách lớp học",
+    by_average_score_desc: "Theo ĐTB khối (Cao → Thấp)",
+    by_average_score_asc: "Theo ĐTB khối (Thấp → Cao)",
+    balanced_by_average_score: "Cân bằng ĐTB giữa các phòng",
+};
+export function isScoreBasedSeating(type) {
+    return (type === "by_average_score_desc" ||
+        type === "by_average_score_asc" ||
+        type === "balanced_by_average_score");
+}
 export const examSupervisorRoles = [
     "chief", // Giám thị 1
     "assistant", // Giám thị 2
@@ -1304,6 +1319,8 @@ export const examSessionSchema = z.object({
     endDate: z.string().date(),
     status: z.enum(examSessionStatuses).default("draft"),
     seatingArrangementType: z.enum(seatingArrangementTypes).default("mixed_grade_abc"),
+    gradePeriodId: z.preprocess((val) => (val === null || val === undefined ? "" : String(val)), z.string().trim().optional().default("")),
+    gradePeriodName: z.preprocess((val) => (val === null || val === undefined ? "" : String(val)), z.string().trim().optional().default("")),
     maxStudentsPerRoom: z.preprocess((val) => (val === null || val === "" || val === undefined ? 24 : Number(val)), z.number().int().min(10, "Sĩ số tối thiểu là 10").max(500, "Sĩ số tối đa là 500").default(24)),
     mergeRemainderStudents: z.preprocess((val) => Boolean(val), z.boolean().default(false)),
     supervisorsPerRoom: z.preprocess((val) => (val === null || val === "" || val === undefined ? 2 : Number(val)), z.number().int().min(1, "Số giám thị mỗi phòng tối thiểu là 1").max(3, "Số giám thị mỗi phòng tối đa là 3").default(2)),
@@ -1363,6 +1380,10 @@ export const examRoomSchema = z.object({
     physicalRoomName: z.string().trim().min(1),
     gradeLevel: z.number().int().min(1).max(9),
     studentCount: z.number().int().min(0).default(0),
+    averageScoreMin: z.number().min(0).max(10).nullable().optional(),
+    averageScoreMax: z.number().min(0).max(10).nullable().optional(),
+    averageScoreAvg: z.number().min(0).max(10).nullable().optional(),
+    scoredStudentCount: z.number().int().min(0).optional(),
     supervisorIds: z.array(z.string()).default([]),
     hallSupervisorId: z.string().trim().optional().default(""),
     status: z.enum(["ready", "in_progress", "completed"]).default("ready"),
@@ -1386,6 +1407,7 @@ export const examStudentAssignmentSchema = z.object({
     gradeLevel: z.number().int().min(1).max(9),
     candidateNumber: z.string().trim().min(1),
     deskNumber: z.number().int().min(1),
+    averageScore: z.number().min(0).max(10).nullable().optional(),
     attendance: z.enum(examStudentAttendanceStatuses).default("present"),
     paperCount: z.number().int().min(0).default(1),
     note: z.string().trim().max(200).optional().default(""),
@@ -1461,6 +1483,62 @@ export function compareVietnameseNames(nameA, nameB) {
         return cmpLast;
     return parsedA.middleName.localeCompare(parsedB.middleName, "vi", { sensitivity: "base" });
 }
+export function computeStudentAverageScore(summary) {
+    if (!summary)
+        return null;
+    if (typeof summary.averageScore === "number" && Number.isFinite(summary.averageScore)) {
+        const clamped = Math.max(0, Math.min(10, summary.averageScore));
+        return Math.round(clamped * 100) / 100;
+    }
+    if (summary.subjectScores && typeof summary.subjectScores === "object") {
+        let total = 0;
+        let count = 0;
+        for (const entry of Object.values(summary.subjectScores)) {
+            if (entry && typeof entry.score === "number" && Number.isFinite(entry.score)) {
+                total += entry.score;
+                count++;
+            }
+        }
+        if (count > 0) {
+            return Math.round((total / count) * 100) / 100;
+        }
+    }
+    return null;
+}
+export function sortExamStudentsByArrangement(students, arrangementType) {
+    const list = [...students];
+    if (arrangementType === "by_class") {
+        return list.sort((a, b) => String(a.className ?? "").localeCompare(String(b.className ?? ""), "vi", { numeric: true })
+            || a.classId.localeCompare(b.classId)
+            || compareVietnameseNames(String(a.fullName ?? ""), String(b.fullName ?? ""))
+            || a.id.localeCompare(b.id));
+    }
+    if (arrangementType === "by_average_score_desc" || arrangementType === "balanced_by_average_score") {
+        return list.sort((a, b) => {
+            const hasA = typeof a.averageScore === "number" && Number.isFinite(a.averageScore);
+            const hasB = typeof b.averageScore === "number" && Number.isFinite(b.averageScore);
+            if (hasA !== hasB)
+                return hasA ? -1 : 1;
+            if (hasA && hasB && a.averageScore !== b.averageScore) {
+                return b.averageScore - a.averageScore;
+            }
+            return compareVietnameseNames(String(a.fullName ?? ""), String(b.fullName ?? "")) || a.id.localeCompare(b.id);
+        });
+    }
+    if (arrangementType === "by_average_score_asc") {
+        return list.sort((a, b) => {
+            const hasA = typeof a.averageScore === "number" && Number.isFinite(a.averageScore);
+            const hasB = typeof b.averageScore === "number" && Number.isFinite(b.averageScore);
+            if (hasA !== hasB)
+                return hasA ? -1 : 1;
+            if (hasA && hasB && a.averageScore !== b.averageScore) {
+                return a.averageScore - b.averageScore;
+            }
+            return compareVietnameseNames(String(a.fullName ?? ""), String(b.fullName ?? "")) || a.id.localeCompare(b.id);
+        });
+    }
+    return list.sort((a, b) => compareVietnameseNames(String(a.fullName ?? ""), String(b.fullName ?? "")) || a.id.localeCompare(b.id));
+}
 export function splitExamStudents(students, maxPerRoom, byClass = false, mergeRemainder = false) {
     if (!Number.isInteger(maxPerRoom) || maxPerRoom < 1)
         throw new Error("Sĩ số phòng thi không hợp lệ");
@@ -1487,6 +1565,94 @@ export function splitExamStudents(students, maxPerRoom, byClass = false, mergeRe
         }
         return result;
     });
+}
+export function allocateExamStudentsToRooms(students, maxPerRoom, arrangementType, mergeRemainder = false) {
+    if (!Number.isInteger(maxPerRoom) || maxPerRoom < 1)
+        throw new Error("Sĩ số phòng thi không hợp lệ");
+    if (students.length === 0)
+        return [];
+    const sorted = sortExamStudentsByArrangement(students, arrangementType);
+    if (arrangementType !== "balanced_by_average_score") {
+        return splitExamStudents(sorted, maxPerRoom, arrangementType === "by_class", mergeRemainder);
+    }
+    // Balanced zig-zag distribution by average score across rooms of the grade
+    let roomCount = Math.ceil(sorted.length / maxPerRoom);
+    const remainder = sorted.length % maxPerRoom;
+    const merge = mergeRemainder && roomCount > 1 && remainder > 0 && remainder < 6
+        && Math.ceil(sorted.length / (roomCount - 1)) <= 28;
+    if (merge)
+        roomCount--;
+    const buckets = Array.from({ length: roomCount }, () => []);
+    const targets = [];
+    let remaining = sorted.length;
+    for (let i = 0; i < roomCount; i++) {
+        const cap = Math.ceil(remaining / (roomCount - i));
+        targets.push(cap);
+        remaining -= cap;
+    }
+    let direction = 1;
+    let cursor = 0;
+    for (const student of sorted) {
+        // Advance to next room with available capacity in snake order
+        let placed = false;
+        for (let attempt = 0; attempt < roomCount * 2; attempt++) {
+            if (buckets[cursor].length < targets[cursor]) {
+                buckets[cursor].push(student);
+                placed = true;
+                break;
+            }
+            if (direction === 1) {
+                if (cursor + 1 < roomCount)
+                    cursor++;
+                else
+                    direction = -1;
+            }
+            else {
+                if (cursor - 1 >= 0)
+                    cursor--;
+                else
+                    direction = 1;
+            }
+        }
+        if (!placed) {
+            const fallbackIdx = buckets.findIndex((b, idx) => b.length < targets[idx]);
+            buckets[fallbackIdx >= 0 ? fallbackIdx : 0].push(student);
+        }
+        // Move snake cursor for next student
+        if (roomCount > 1) {
+            if (direction === 1) {
+                if (cursor + 1 < roomCount)
+                    cursor++;
+                else
+                    direction = -1;
+            }
+            else {
+                if (cursor - 1 >= 0)
+                    cursor--;
+                else
+                    direction = 1;
+            }
+        }
+    }
+    // Sort inside each balanced room by Vietnamese name ABC for easy attendance & desk numbering
+    return buckets.map((room) => room.sort((a, b) => compareVietnameseNames(String(a.fullName ?? ""), String(b.fullName ?? "")) || a.id.localeCompare(b.id)));
+}
+export function summarizeRoomScores(students) {
+    const scores = students
+        .map((s) => s.averageScore)
+        .filter((v) => typeof v === "number" && Number.isFinite(v));
+    if (scores.length === 0) {
+        return { averageScoreMin: null, averageScoreMax: null, averageScoreAvg: null, scoredStudentCount: 0 };
+    }
+    const min = Math.min(...scores);
+    const max = Math.max(...scores);
+    const avg = Math.round((scores.reduce((sum, x) => sum + x, 0) / scores.length) * 100) / 100;
+    return {
+        averageScoreMin: Math.round(min * 100) / 100,
+        averageScoreMax: Math.round(max * 100) / 100,
+        averageScoreAvg: avg,
+        scoredStudentCount: scores.length,
+    };
 }
 export function summarizeExamPayroll(teacherId, month, checkins, rates = {}) {
     const seen = new Set();

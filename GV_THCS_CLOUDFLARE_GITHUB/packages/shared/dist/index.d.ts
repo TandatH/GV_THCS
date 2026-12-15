@@ -830,8 +830,10 @@ export declare function verifySnapshotHash(snapshot: DisciplineWeeklySnapshot, e
 export declare function disciplineSchoolLevel(data: Record<string, unknown>): "primary" | "secondary";
 export declare const examSessionStatuses: readonly ["draft", "scheduled", "published", "in_progress", "completed", "locked"];
 export type ExamSessionStatus = (typeof examSessionStatuses)[number];
-export declare const seatingArrangementTypes: readonly ["by_class", "mixed_grade_abc"];
+export declare const seatingArrangementTypes: readonly ["by_class", "mixed_grade_abc", "by_average_score_desc", "by_average_score_asc", "balanced_by_average_score"];
 export type SeatingArrangementType = (typeof seatingArrangementTypes)[number];
+export declare const seatingArrangementLabels: Record<SeatingArrangementType, string>;
+export declare function isScoreBasedSeating(type?: string | null): boolean;
 export declare const examSupervisorRoles: readonly ["chief", "assistant", "hall"];
 export type ExamSupervisorRole = (typeof examSupervisorRoles)[number];
 export declare const examCheckinStatuses: readonly ["not_started", "present", "late", "absent"];
@@ -864,7 +866,12 @@ export declare const examSessionSchema: z.ZodObject<{
     seatingArrangementType: z.ZodDefault<z.ZodEnum<{
         by_class: "by_class";
         mixed_grade_abc: "mixed_grade_abc";
+        by_average_score_desc: "by_average_score_desc";
+        by_average_score_asc: "by_average_score_asc";
+        balanced_by_average_score: "balanced_by_average_score";
     }>>;
+    gradePeriodId: z.ZodPreprocess<z.ZodDefault<z.ZodOptional<z.ZodString>>, unknown>;
+    gradePeriodName: z.ZodPreprocess<z.ZodDefault<z.ZodOptional<z.ZodString>>, unknown>;
     maxStudentsPerRoom: z.ZodPreprocess<z.ZodDefault<z.ZodNumber>, unknown>;
     mergeRemainderStudents: z.ZodPreprocess<z.ZodDefault<z.ZodBoolean>, unknown>;
     supervisorsPerRoom: z.ZodPreprocess<z.ZodDefault<z.ZodNumber>, unknown>;
@@ -937,6 +944,10 @@ export declare const examRoomSchema: z.ZodObject<{
     physicalRoomName: z.ZodString;
     gradeLevel: z.ZodNumber;
     studentCount: z.ZodDefault<z.ZodNumber>;
+    averageScoreMin: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+    averageScoreMax: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+    averageScoreAvg: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+    scoredStudentCount: z.ZodOptional<z.ZodNumber>;
     supervisorIds: z.ZodDefault<z.ZodArray<z.ZodString>>;
     hallSupervisorId: z.ZodDefault<z.ZodOptional<z.ZodString>>;
     status: z.ZodDefault<z.ZodEnum<{
@@ -968,6 +979,7 @@ export declare const examStudentAssignmentSchema: z.ZodObject<{
     gradeLevel: z.ZodNumber;
     candidateNumber: z.ZodString;
     deskNumber: z.ZodNumber;
+    averageScore: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
     attendance: z.ZodDefault<z.ZodEnum<{
         present: "present";
         absent_with_reason: "absent_with_reason";
@@ -1053,9 +1065,32 @@ export declare function parseVietnameseName(fullName: string): {
     middleName: string;
 };
 export declare function compareVietnameseNames(nameA: string, nameB: string): number;
+export declare function computeStudentAverageScore(summary?: {
+    averageScore?: number | null;
+    subjectScores?: Record<string, {
+        score?: number | null;
+    }>;
+} | null): number | null;
+export interface ExamStudentSortable {
+    id: string;
+    fullName?: string;
+    classId: string;
+    className?: string;
+    averageScore?: number | null;
+}
+export declare function sortExamStudentsByArrangement<T extends ExamStudentSortable>(students: T[], arrangementType: SeatingArrangementType): T[];
 export declare function splitExamStudents<T extends {
     classId: string;
 }>(students: T[], maxPerRoom: number, byClass?: boolean, mergeRemainder?: boolean): T[][];
+export declare function allocateExamStudentsToRooms<T extends ExamStudentSortable>(students: T[], maxPerRoom: number, arrangementType: SeatingArrangementType, mergeRemainder?: boolean): T[][];
+export declare function summarizeRoomScores(students: Array<{
+    averageScore?: number | null;
+}>): {
+    averageScoreMin: number | null;
+    averageScoreMax: number | null;
+    averageScoreAvg: number | null;
+    scoredStudentCount: number;
+};
 export declare function summarizeExamPayroll(teacherId: string, month: string, checkins: Record<string, any>[], rates?: Record<string, unknown>): {
     examDutyCount: number;
     examSupervisionAmount: number;
