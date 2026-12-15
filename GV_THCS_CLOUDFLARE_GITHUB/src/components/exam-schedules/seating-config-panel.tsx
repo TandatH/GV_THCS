@@ -9,6 +9,7 @@ import {
   BarChart3,
   CheckCircle2,
   ExternalLink,
+  Hand,
   SlidersHorizontal,
   Sparkles,
   UsersRound,
@@ -70,14 +71,16 @@ export function SeatingConfigPanel({
   assigningSup,
   onAllocateRooms,
   onOneClickAllocateAndAssign,
+  onSwitchToManual,
 }: {
   session: ExamSession | null;
   physicalRoomsCount: number;
   hasSubjects: boolean;
   allocating: boolean;
   assigningSup: boolean;
-  onAllocateRooms: () => Promise<void>;
-  onOneClickAllocateAndAssign: () => Promise<void>;
+  onAllocateRooms: (options?: { respectManualPlans?: boolean }) => Promise<void>;
+  onOneClickAllocateAndAssign: (options?: { respectManualPlans?: boolean }) => Promise<void>;
+  onSwitchToManual?: () => void;
 }) {
   const [gradePeriods, setGradePeriods] = useState<DocumentData[]>([]);
   const [students, setStudents] = useState<DocumentData[]>([]);
@@ -90,7 +93,16 @@ export function SeatingConfigPanel({
   const [maxStudents, setMaxStudents] = useState(24);
   const [mergeRemainder, setMergeRemainder] = useState(false);
   const [supervisorsPerRoom, setSupervisorsPerRoom] = useState(2);
+  const [respectManualPlans, setRespectManualPlans] = useState(true);
   const [savingConfig, setSavingConfig] = useState(false);
+
+  const manualGradesSummary = useMemo(() => {
+    const plans = session?.manualGradeRoomPlans;
+    if (!plans) return [];
+    return Object.values(plans)
+      .filter((p) => p && Array.isArray(p.rooms) && p.rooms.length > 0)
+      .sort((a, b) => a.gradeLevel - b.gradeLevel);
+  }, [session?.manualGradeRoomPlans]);
 
   useEffect(() => {
     if (!session) return;
@@ -255,15 +267,25 @@ export function SeatingConfigPanel({
   };
 
   const handleApplyAndAllocate = async () => {
+    if (!respectManualPlans && manualGradesSummary.length > 0) {
+      if (!confirm("Bạn đang bỏ chọn 'Ưu tiên giữ phòng thủ công'. Toàn bộ cấu hình chia phòng thủ công sẽ bị ghi đè bởi chia tự động. Tiếp tục?")) {
+        return;
+      }
+    }
     const ok = await persistIfDirty();
     if (!ok) return;
-    await onAllocateRooms();
+    await onAllocateRooms({ respectManualPlans });
   };
 
   const handleApplyAllocateAndAssign = async () => {
+    if (!respectManualPlans && manualGradesSummary.length > 0) {
+      if (!confirm("Bạn đang bỏ chọn 'Ưu tiên giữ phòng thủ công'. Toàn bộ cấu hình chia phòng thủ công sẽ bị ghi đè bởi chia tự động. Tiếp tục?")) {
+        return;
+      }
+    }
     const ok = await persistIfDirty();
     if (!ok) return;
-    await onOneClickAllocateAndAssign();
+    await onOneClickAllocateAndAssign({ respectManualPlans });
   };
 
   if (!session) return null;
@@ -274,10 +296,10 @@ export function SeatingConfigPanel({
         <div>
           <h3 className="flex items-center gap-2 text-sm font-bold text-foreground">
             <SlidersHorizontal className="h-4 w-4 text-primary" />
-            Cấu Hình Chia Danh Sách Học Sinh Thi & Phòng Thi
+            Chia Phòng Tự Động Theo Logic Thứ Tự (Ngày → Ca → Khối → Phòng → SBD)
           </h3>
           <p className="text-xs text-muted-foreground mt-0.5">
-            Chỉnh quy cách chia phòng (bao gồm chia theo Điểm trung bình khối), sĩ số và áp dụng ngay tại đây.
+            Tự động chia học sinh theo thứ tự chuẩn (ABC, Lớp, hoặc ĐTB khối). Các phòng đã chia thủ công luôn được ưu tiên giữ nguyên ở đầu danh sách.
           </p>
         </div>
 
@@ -290,7 +312,7 @@ export function SeatingConfigPanel({
             disabled={!hasSubjects || assigningSup}
           >
             <Sparkles className="h-4 w-4 text-amber-500" />
-            {isDirty ? "Lưu & Chia Phòng SBD" : "Chia Phòng & SBD"}
+            {isDirty ? "Lưu & Chia Tự Động" : "Chia Tự Động Theo Thứ Tự"}
           </Button>
           <Button
             size="sm"
@@ -298,13 +320,46 @@ export function SeatingConfigPanel({
             onClick={handleApplyAllocateAndAssign}
             loading={savingConfig || allocating || assigningSup}
             disabled={!hasSubjects}
-            title="Lưu cấu hình, chia phòng & SBD và tự động phân công giám thị trong 1 bước"
+            title="Lưu cấu hình, chia phòng & SBD theo thứ tự và tự động phân công giám thị trong 1 bước"
           >
             <UsersRound className="h-4 w-4" />
             Chia Phòng + Phân Giám Thị (1 Bước)
           </Button>
         </div>
       </div>
+
+      {/* Manual Priority Protection Banner */}
+      {manualGradesSummary.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-xs text-indigo-900">
+          <div className="flex flex-wrap items-center gap-2">
+            <Hand className="h-4 w-4 shrink-0 text-indigo-600" />
+            <span>
+              Đang có cấu hình <strong>chia thủ công ưu tiên</strong> cho:{" "}
+              {manualGradesSummary.map((p) => `Khối ${p.gradeLevel} (${p.rooms.length} phòng)`).join(", ")}.
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-1.5 font-semibold cursor-pointer">
+              <input
+                type="checkbox"
+                checked={respectManualPlans}
+                onChange={(e) => setRespectManualPlans(e.target.checked)}
+                className="h-4 w-4 rounded accent-indigo-600"
+              />
+              Ưu tiên giữ nguyên phòng thủ công
+            </label>
+            {onSwitchToManual && (
+              <button
+                type="button"
+                onClick={onSwitchToManual}
+                className="font-bold text-indigo-700 underline hover:text-indigo-900"
+              >
+                Mở Chia Thủ Công
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Arrangement Type Selector Cards */}
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">

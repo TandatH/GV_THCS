@@ -520,6 +520,18 @@ import type {
 export type AllocateStudentsInput = {
   sessionId: string;
   clearExisting?: boolean;
+  respectManualPlans?: boolean;
+};
+
+export type SaveManualExamRoomPlanInput = {
+  sessionId: string;
+  gradeLevel: number;
+  rooms: Array<{
+    roomLabel: string;
+    physicalRoomId?: string;
+    studentIds: string[];
+  }>;
+  applyImmediately?: boolean;
 };
 
 export type AssignSupervisorsInput = {
@@ -556,8 +568,11 @@ const generateExamRoomsAndSeatingCallable = callable<
   {
     success: boolean;
     sessionId: string;
+    savedPlanOnly?: boolean;
     totalRooms: number;
     totalStudentsAssigned: number;
+    manualRoomCount?: number;
+    autoRoomCount?: number;
     seatingArrangementType?: string;
     gradePeriodId?: string;
     gradePeriodName?: string;
@@ -568,6 +583,28 @@ const generateExamRoomsAndSeatingCallable = callable<
 
 export async function generateExamRoomsAndSeating(input: AllocateStudentsInput) {
   return (await generateExamRoomsAndSeatingCallable(input)).data;
+}
+
+const saveManualExamRoomPlanCallable = callable<
+  SaveManualExamRoomPlanInput,
+  {
+    success: boolean;
+    sessionId: string;
+    savedPlanOnly?: boolean;
+    totalRooms: number;
+    totalStudentsAssigned: number;
+    manualRoomCount?: number;
+    autoRoomCount?: number;
+    seatingArrangementType?: string;
+    gradePeriodId?: string;
+    gradePeriodName?: string;
+    studentsWithScoreCount?: number;
+    studentsWithoutScoreCount?: number;
+  }
+>("saveManualExamRoomPlan");
+
+export async function saveManualExamRoomPlan(input: SaveManualExamRoomPlanInput) {
+  return (await saveManualExamRoomPlanCallable(input)).data;
 }
 
 const assignExamSupervisorsCallable = callable<
