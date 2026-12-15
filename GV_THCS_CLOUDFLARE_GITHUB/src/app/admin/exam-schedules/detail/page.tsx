@@ -22,6 +22,7 @@ import {
   Download,
   FileSpreadsheet,
   GraduationCap,
+  Hand,
   LayoutGrid,
   MoveRight,
   Pencil,
@@ -68,6 +69,7 @@ import {
   minutesToTime,
   timeToMinutes,
 } from "@/components/exam-schedules/quick-schedule-modals";
+import { ManualRoomBuilder } from "@/components/exam-schedules/manual-room-builder";
 import { SeatingConfigPanel } from "@/components/exam-schedules/seating-config-panel";
 import { RoleGuard } from "@/features/auth/role-guard";
 import {
@@ -116,6 +118,7 @@ function ExamSessionDetailContent() {
 
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<"slots" | "rooms" | "supervisors">("slots");
+  const [roomDivisionMode, setRoomDivisionMode] = useState<"manual" | "auto">("manual");
 
   // Action Loading
   const [allocating, setAllocating] = useState(false);
@@ -444,15 +447,20 @@ function ExamSessionDetailContent() {
     }
   };
 
-  const handleAllocateSeating = async () => {
+  const handleAllocateSeating = async (options?: { respectManualPlans?: boolean }) => {
+    const respectManualPlans = options?.respectManualPlans ?? true;
     setAllocating(true);
     try {
-      const res = await generateExamRoomsAndSeating({ sessionId, clearExisting: true });
+      const res = await generateExamRoomsAndSeating({ sessionId, clearExisting: true, respectManualPlans });
       const scoreSuffix =
         isScoreBasedSeating(res.seatingArrangementType) && res.gradePeriodName
           ? ` • Theo ĐTB "${res.gradePeriodName}" (${res.studentsWithScoreCount ?? 0} HS có điểm)`
           : "";
-      toast.success(`Đã chia ${res.totalRooms} phòng thi cho ${res.totalStudentsAssigned} lượt thí sinh${scoreSuffix}!`);
+      const modeSuffix =
+        (res.manualRoomCount ?? 0) > 0
+          ? ` (${res.manualRoomCount} phòng thủ công ưu tiên + ${res.autoRoomCount ?? 0} phòng tự động)`
+          : "";
+      toast.success(`Đã chia ${res.totalRooms} phòng thi${modeSuffix} cho ${res.totalStudentsAssigned} lượt thí sinh${scoreSuffix}!`);
       if (isScoreBasedSeating(res.seatingArrangementType) && (res.studentsWithoutScoreCount ?? 0) > 0) {
         toast.warning(`Có ${res.studentsWithoutScoreCount} học sinh chưa có điểm TB trong đợt điểm này (đã xếp cuối theo tên ABC).`);
       }
@@ -477,10 +485,11 @@ function ExamSessionDetailContent() {
     }
   };
 
-  const handleOneClickAllocateAndAssign = async () => {
+  const handleOneClickAllocateAndAssign = async (options?: { respectManualPlans?: boolean }) => {
+    const respectManualPlans = options?.respectManualPlans ?? true;
     setAllocating(true);
     try {
-      const seatRes = await generateExamRoomsAndSeating({ sessionId, clearExisting: true });
+      const seatRes = await generateExamRoomsAndSeating({ sessionId, clearExisting: true, respectManualPlans });
       setAllocating(false);
       setAssigningSup(true);
       const supRes = await assignExamSupervisors({ sessionId, clearExisting: true });
@@ -488,8 +497,12 @@ function ExamSessionDetailContent() {
         isScoreBasedSeating(seatRes.seatingArrangementType) && seatRes.gradePeriodName
           ? ` (ĐTB: ${seatRes.gradePeriodName})`
           : "";
+      const modeSuffix =
+        (seatRes.manualRoomCount ?? 0) > 0
+          ? ` [${seatRes.manualRoomCount}P thủ công ưu tiên + ${seatRes.autoRoomCount ?? 0}P tự động]`
+          : "";
       toast.success(
-        `Hoàn tất 1 bước: ${seatRes.totalRooms} phòng thi${scoreSuffix} & ${supRes.totalSupervisorsAssigned} lượt giám thị!`,
+        `Hoàn tất 1 bước: ${seatRes.totalRooms} phòng thi${modeSuffix}${scoreSuffix} & ${supRes.totalSupervisorsAssigned} lượt giám thị!`,
       );
       if (supRes.warnings?.length) {
         toast.warning(`Có ${supRes.warnings.length} phòng thiếu giám thị. Vui lòng kiểm tra lại.`);
@@ -893,10 +906,10 @@ function ExamSessionDetailContent() {
             <Button
               variant="secondary"
               size="sm"
-              onClick={handleOneClickAllocateAndAssign}
+              onClick={() => handleOneClickAllocateAndAssign()}
               loading={allocating || assigningSup}
               disabled={examSubjects.length === 0}
-              title="Tự động chia phòng, cấp SBD và phân công giám thị chỉ với 1 lần bấm"
+              title="Tự động chia phòng (ưu tiên giữ phòng thủ công, tự động theo thứ tự), cấp SBD và phân công giám thị trong 1 bước"
             >
               <Sparkles className="h-4 w-4 text-amber-500" />
               Chia Phòng + Giám Thị (1 Bước)
@@ -973,7 +986,7 @@ function ExamSessionDetailContent() {
             <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
             Cấu hình lịch thi hoặc quy cách chia phòng đã thay đổi. Hãy chia lại phòng và phân công giám thị để đồng bộ dữ liệu.
           </span>
-          <Button size="sm" onClick={handleOneClickAllocateAndAssign} loading={allocating || assigningSup}>
+          <Button size="sm" onClick={() => handleOneClickAllocateAndAssign()} loading={allocating || assigningSup}>
             <Sparkles className="h-3.5 w-3.5" /> Đồng Bộ Ngay (1 Bước)
           </Button>
         </div>
@@ -1259,27 +1272,72 @@ function ExamSessionDetailContent() {
         </div>
       )}
 
-      {/* TAB 2: ROOMS & STUDENTS (WITH ĐTB SEATING CONFIG) */}
+      {/* TAB 2: ROOMS & STUDENTS (MANUAL PRIORITY + STRICT-ORDER AUTO) */}
       {activeTab === "rooms" && (
         <div className="space-y-5">
-          {/* Inline Seating Configuration & ĐTB Preview Panel */}
-          <SeatingConfigPanel
-            session={session}
-            physicalRoomsCount={physicalRooms.length}
-            hasSubjects={examSubjects.length > 0}
-            allocating={allocating}
-            assigningSup={assigningSup}
-            onAllocateRooms={handleAllocateSeating}
-            onOneClickAllocateAndAssign={handleOneClickAllocateAndAssign}
-          />
+          {/* Manual-First Mode Switcher */}
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 rounded-2xl border border-border bg-muted/40 p-1.5">
+            <button
+              type="button"
+              onClick={() => setRoomDivisionMode("manual")}
+              className={`flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold transition ${
+                roomDivisionMode === "manual"
+                  ? "bg-indigo-600 text-white shadow-sm"
+                  : "text-foreground hover:bg-background/80"
+              }`}
+            >
+              <Hand className="h-4 w-4" />
+              <span>Chia Phòng Thủ Công</span>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                  roomDivisionMode === "manual" ? "bg-white/20 text-white" : "bg-indigo-100 text-indigo-700"
+                }`}
+              >
+                Ưu tiên
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setRoomDivisionMode("auto")}
+              className={`flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold transition ${
+                roomDivisionMode === "auto"
+                  ? "bg-primary text-primary-foreground shadow-sm"
+                  : "text-foreground hover:bg-background/80"
+              }`}
+            >
+              <Sparkles className="h-4 w-4" />
+              <span>Chia Phòng Tự Động (Theo Thứ Tự)</span>
+            </button>
+          </div>
+
+          {roomDivisionMode === "manual" ? (
+            <ManualRoomBuilder
+              session={session}
+              physicalRooms={physicalRooms}
+              existingRooms={rooms}
+              hasSubjects={examSubjects.length > 0}
+            />
+          ) : (
+            <SeatingConfigPanel
+              session={session}
+              physicalRoomsCount={physicalRooms.length}
+              hasSubjects={examSubjects.length > 0}
+              allocating={allocating}
+              assigningSup={assigningSup}
+              onAllocateRooms={handleAllocateSeating}
+              onOneClickAllocateAndAssign={handleOneClickAllocateAndAssign}
+              onSwitchToManual={() => setRoomDivisionMode("manual")}
+            />
+          )}
 
           {rooms.length === 0 ? (
             <EmptyState
               title="Chưa có phòng thi nào"
-              description="Chọn quy cách chia phòng (ABC, theo lớp, hoặc theo Điểm trung bình khối) ở bảng cấu hình phía trên rồi bấm 'Chia Phòng & SBD'."
+              description="Bạn có thể tự chia phòng thủ công ở bảng ưu tiên phía trên hoặc chuyển sang Chia Tự Động (theo ABC, Lớp, hoặc ĐTB khối) theo đúng logic thứ tự."
               action={
-                <Button onClick={handleAllocateSeating} loading={allocating} disabled={examSubjects.length === 0}>
-                  <Sparkles className="h-4 w-4 text-amber-500" /> Tự Động Chia Phòng & SBD
+                <Button onClick={() => handleAllocateSeating()} loading={allocating} disabled={examSubjects.length === 0}>
+                  <Sparkles className="h-4 w-4 text-amber-500" /> Chia Phòng & SBD Theo Thứ Tự
                 </Button>
               }
             />
@@ -1338,13 +1396,23 @@ function ExamSessionDetailContent() {
                   return (
                     <Card key={room.id} className="p-5 space-y-3 transition hover:shadow-md">
                       <div className="flex flex-wrap items-center justify-between gap-1.5">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span className="rounded-md bg-primary px-2.5 py-0.5 text-xs font-bold text-primary-foreground">
                             {room.roomCode}
                           </span>
                           <span className="rounded-md bg-muted px-2 py-0.5 text-xs font-semibold text-foreground">
                             Khối {room.gradeLevel}
                           </span>
+                          {room.allocationMode === "manual" ? (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-indigo-100 px-2 py-0.5 text-[11px] font-bold text-indigo-700">
+                              <Hand className="h-3 w-3" />
+                              {room.manualRoomLabel ? `Thủ công • ${room.manualRoomLabel}` : "Thủ công"}
+                            </span>
+                          ) : (
+                            <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                              Tự động
+                            </span>
+                          )}
                         </div>
                         {hasScoreStats && (
                           <span

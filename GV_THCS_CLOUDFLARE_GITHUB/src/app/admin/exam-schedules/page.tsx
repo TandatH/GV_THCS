@@ -15,6 +15,7 @@ import {
   DoorOpen,
   Edit,
   GraduationCap,
+  Hand,
   Layers,
   Plus,
   RefreshCw,
@@ -344,7 +345,11 @@ function ExamSchedulesContent() {
         isScoreBasedSeating(res.seatingArrangementType) && res.gradePeriodName
           ? ` • Theo ĐTB "${res.gradePeriodName}" (${res.studentsWithScoreCount ?? 0} HS có điểm)`
           : "";
-      toast.success(`Đã chia ${res.totalRooms} phòng thi cho ${res.totalStudentsAssigned} lượt thí sinh${scoreSuffix}!`);
+      const modeSuffix =
+        (res.manualRoomCount ?? 0) > 0
+          ? ` (${res.manualRoomCount}P thủ công ưu tiên + ${res.autoRoomCount ?? 0}P tự động)`
+          : "";
+      toast.success(`Đã chia ${res.totalRooms} phòng thi${modeSuffix} cho ${res.totalStudentsAssigned} lượt thí sinh${scoreSuffix}!`);
       if (isScoreBasedSeating(res.seatingArrangementType) && (res.studentsWithoutScoreCount ?? 0) > 0) {
         toast.warning(`Có ${res.studentsWithoutScoreCount} học sinh chưa có điểm TB trong đợt điểm này (đã xếp cuối theo tên ABC).`);
       }
@@ -489,6 +494,9 @@ function ExamSchedulesContent() {
             const statusMeta = statusLabels[session.status] || statusLabels.draft;
             const seatingType = (session.seatingArrangementType || "mixed_grade_abc") as SeatingArrangementType;
             const scoreBased = isScoreBasedSeating(seatingType);
+            const manualGradeCount = Object.values(session.manualGradeRoomPlans || {}).filter(
+              (p) => p && Array.isArray(p.rooms) && p.rooms.length > 0,
+            ).length;
 
             return (
               <Card key={sId} className="p-6 transition hover:shadow-md">
@@ -513,6 +521,12 @@ function ExamSchedulesContent() {
                         {scoreBased && <Award className="h-3 w-3" />}
                         {seatingArrangementLabels[seatingType] || seatingType}
                       </span>
+                      {manualGradeCount > 0 ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 text-xs font-semibold text-indigo-700">
+                          <Hand className="h-3 w-3" />
+                          Ưu tiên thủ công ({manualGradeCount} khối)
+                        </span>
+                      ) : null}
                       {scoreBased && session.gradePeriodName ? (
                         <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700">
                           Nguồn điểm: {session.gradePeriodName}
