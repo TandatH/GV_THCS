@@ -193,6 +193,11 @@ function HomeroomDisciplineContent() {
   const [entries, setEntries] = useState<EntryRow[]>([]);
   const [appeals, setAppeals] = useState<AppealRow[]>([]);
   const [activeApproval, setActiveApproval] = useState<ApprovalRow | null>(null);
+  const [signerAssignment, setSignerAssignment] = useState<{
+    assignedSignerUid?: string;
+    assignedSignerName?: string;
+    isActive?: boolean;
+  } | null>(null);
   const [allWeekScores, setAllWeekScores] = useState<ClassScoreRow[]>([]);
 
   // Lọc danh sách vi phạm
@@ -349,10 +354,11 @@ function HomeroomDisciplineContent() {
     return () => unsubAppeals();
   }, [activeClassId]);
 
-  // 6. TẢI THÔNG TIN KÝ XÁC NHẬN CỦA LỚP TRONG TUẦN
+  // 6. TẢI THÔNG TIN KÝ XÁC NHẬN & PHÂN CÔNG NGƯỜI KÝ CỦA LỚP TRONG TUẦN
   useEffect(() => {
     if (!activeClassId || !selectedWeekId) {
       setActiveApproval(null);
+      setSignerAssignment(null);
       return;
     }
     const qApprovals = query(
@@ -369,7 +375,30 @@ function HomeroomDisciplineContent() {
         setActiveApproval(null);
       }
     });
-    return () => unsubApprovals();
+
+    const signerRef = doc(firestore, "disciplineWeeklySignerAssignments", `${selectedWeekId}_${activeClassId}`);
+    const unsubSigner = onSnapshot(
+      signerRef,
+      (snap) => {
+        if (snap.exists()) {
+          setSignerAssignment(
+            snap.data() as {
+              assignedSignerUid?: string;
+              assignedSignerName?: string;
+              isActive?: boolean;
+            },
+          );
+        } else {
+          setSignerAssignment(null);
+        }
+      },
+      () => setSignerAssignment(null),
+    );
+
+    return () => {
+      unsubApprovals();
+      unsubSigner();
+    };
   }, [activeClassId, selectedWeekId]);
 
   // 7. TẢI ĐIỂM CỦA TẤT CẢ CÁC LỚP TRONG TUẦN (ĐỂ TÍNH THỨ HẠNG)
@@ -391,6 +420,15 @@ function HomeroomDisciplineContent() {
   const currentWeek = useMemo(() => weeks.find((w) => w.id === selectedWeekId), [weeks, selectedWeekId]);
   const currentYear = useMemo(() => schoolYears.find((y) => y.id === selectedSchoolYearId), [schoolYears, selectedSchoolYearId]);
   const isWeekLocked = currentWeek?.status === "locked" || currentWeek?.isLocked === true;
+  const canSignSelectedWeek = useMemo(() => {
+    if (!user) return false;
+    if (role === "admin" || role === "bgh") return true;
+    return Boolean(
+      signerAssignment &&
+      signerAssignment.assignedSignerUid === user.uid &&
+      signerAssignment.isActive !== false
+    );
+  }, [user, role, signerAssignment]);
 
   // Phiếu đã duyệt
   const approvedEntries = useMemo(() => entries.filter((e) => e.status === "approved"), [entries]);
@@ -789,7 +827,7 @@ function HomeroomDisciplineContent() {
                       </Badge>
                     )}
 
-                    {!isWeekLocked && (
+                    {!isWeekLocked && (canSignSelectedWeek || activeApproval) && (
                       <Button
                         variant="secondary"
                         size="sm"

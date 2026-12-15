@@ -11,9 +11,10 @@ import {
   type DocumentData,
 } from "firebase/firestore";
 import {
+  AlertTriangle,
   ArrowLeft,
+  Award,
   Calendar,
-  CalendarDays,
   Check,
   CheckCircle2,
   Clock,
@@ -21,36 +22,38 @@ import {
   Download,
   FileSpreadsheet,
   GraduationCap,
-  Layers,
   LayoutGrid,
   MoveRight,
   Pencil,
   Plus,
-  Printer,
   RefreshCw,
   Search,
   Sparkles,
   Trash2,
-  UserCheck,
   Users,
   UsersRound,
+  Wand2,
 } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
-import type {
-  ExamRoom,
-  ExamSession,
-  ExamSlot,
-  ExamStudentAssignment,
-  ExamSubject,
-  ExamSupervisorAssignment,
+import {
+  getSubjectPriority,
+  isScoreBasedSeating,
+  isSubjectMatchingClassGrade,
+  seatingArrangementLabels,
+  type ExamRoom,
+  type ExamSession,
+  type ExamSlot,
+  type ExamStudentAssignment,
+  type ExamSubject,
+  type ExamSupervisorAssignment,
+  type SeatingArrangementType,
 } from "@school/shared";
 
 import { PageHeader } from "@/components/page-header";
 import { Shell } from "@/components/shell";
 import {
-  Badge,
   Button,
   Card,
   EmptyState,
@@ -58,59 +61,45 @@ import {
   Label,
   Modal,
 } from "@/components/ui";
+import {
+  BatchSubjectAssignModal,
+  QuickSlotGeneratorModal,
+  computeDurationMinutes,
+  minutesToTime,
+  timeToMinutes,
+} from "@/components/exam-schedules/quick-schedule-modals";
+import { SeatingConfigPanel } from "@/components/exam-schedules/seating-config-panel";
 import { RoleGuard } from "@/features/auth/role-guard";
 import {
+  assignExamSupervisorManual,
   assignExamSupervisors,
   createOrUpdateExamSlot,
   createOrUpdateExamSubject,
   deleteExamSlot,
   deleteExamSubject,
+  deleteExamSupervisorAssignment,
   finalizeExamDutyToPayroll,
-  recordExamDutyAttendance,
   generateExamRoomsAndSeating,
+  moveExamStudentAssignment,
+  recordExamDutyAttendance,
+  updateExamRoomManual,
 } from "@/lib/firebase/callables";
-import { httpsCallable } from "firebase/functions";
-import { firebaseFunctions, firestore } from "@/lib/firebase/client";
+import { firestore } from "@/lib/firebase/client";
 import {
   exportExamMasterScheduleExcel,
   exportExamRoomRosterExcel,
   exportAllExamRoomsExcel,
 } from "@/lib/exports/exam-excel";
 
-const updateExamRoomManual = async (input: { sessionId: string; examRoomId: string; physicalRoomId: string }) => {
-  const fn = httpsCallable<{ sessionId: string; examRoomId: string; physicalRoomId: string }, any>(
-    firebaseFunctions,
-    "updateExamRoomManual"
-  );
-  return (await fn(input)).data;
-};
-
-const assignExamSupervisorManual = async (input: {
-  sessionId: string;
-  examRoomId: string;
-  chiefTeacherId?: string;
-  assistantTeacherId?: string;
-  hallTeacherId?: string;
-}) => {
-  const fn = httpsCallable<any, any>(firebaseFunctions, "assignExamSupervisorManual");
-  return (await fn(input)).data;
-};
-
-const deleteExamSupervisorAssignment = async (input: { sessionId: string; assignmentId: string }) => {
-  const fn = httpsCallable<{ sessionId: string; assignmentId: string }, any>(
-    firebaseFunctions,
-    "deleteExamSupervisorAssignment"
-  );
-  return (await fn(input)).data;
-};
-
-const moveExamStudentAssignment = async (input: { sessionId: string; assignmentId: string; targetExamRoomId: string }) => {
-  const fn = httpsCallable<{ sessionId: string; assignmentId: string; targetExamRoomId: string }, any>(
-    firebaseFunctions,
-    "moveExamStudentAssignment"
-  );
-  return (await fn(input)).data;
-};
+function scoreBadgeClass(score?: number | null): string {
+  if (typeof score !== "number" || !Number.isFinite(score)) {
+    return "bg-slate-100 text-slate-500";
+  }
+  if (score >= 8.0) return "bg-emerald-100 text-emerald-800";
+  if (score >= 6.5) return "bg-blue-100 text-blue-800";
+  if (score >= 5.0) return "bg-amber-100 text-amber-800";
+  return "bg-rose-100 text-rose-800";
+}
 
 function ExamSessionDetailContent() {
   const searchParams = useSearchParams();
@@ -132,6 +121,11 @@ function ExamSessionDetailContent() {
   const [allocating, setAllocating] = useState(false);
   const [assigningSup, setAssigningSup] = useState(false);
   const [finalizingPayroll, setFinalizingPayroll] = useState(false);
+
+  // Quick Modals
+  const [quickSlotModalOpen, setQuickSlotModalOpen] = useState(false);
+  const [batchSubjectModalOpen, setBatchSubjectModalOpen] = useState(false);
+  const [batchInitialSlotId, setBatchInitialSlotId] = useState<string | undefined>(undefined);
 
   // Modal: Create/Edit Slot
   const [slotModalOpen, setSlotModalOpen] = useState(false);
@@ -158,6 +152,7 @@ function ExamSessionDetailContent() {
   const [roomDetailModalOpen, setRoomDetailModalOpen] = useState(false);
   const [selectedRoom, setSelectedRoom] = useState<ExamRoom | null>(null);
   const [roomStudents, setRoomStudents] = useState<ExamStudentAssignment[]>([]);
+  const [roomStudentSearch, setRoomStudentSearch] = useState("");
   const [loadingRoomStudents, setLoadingRoomStudents] = useState(false);
 
   // Modal: Edit Physical Room
@@ -184,8 +179,12 @@ function ExamSessionDetailContent() {
   const [exportingMaster, setExportingMaster] = useState(false);
   const [exportingAllRooms, setExportingAllRooms] = useState(false);
 
-  // Filter & Search
+  // Filters
   const [roomSearchQuery, setRoomSearchQuery] = useState("");
+  const [roomGradeFilter, setRoomGradeFilter] = useState<string>("all");
+  const [roomSlotFilter, setRoomSlotFilter] = useState<string>("all");
+  const [supSearchQuery, setSupSearchQuery] = useState("");
+  const [supDateFilter, setSupDateFilter] = useState<string>("all");
 
   // 1. Listen to Session Doc
   useEffect(() => {
@@ -203,28 +202,36 @@ function ExamSessionDetailContent() {
     if (!sessionId) return;
     const qSlots = query(collection(firestore, "examSlots"), where("sessionId", "==", sessionId));
     const unsubSlots = onSnapshot(qSlots, (snap) => {
-      const data: ExamSlot[] = snap.docs.filter((d) => d.data().isActive !== false).map((d) => ({ id: d.id, ...(d.data() as any) }));
+      const data: ExamSlot[] = snap.docs
+        .filter((d) => d.data().isActive !== false)
+        .map((d) => ({ id: d.id, ...(d.data() as any) }));
       data.sort((a, b) => a.date.localeCompare(b.date) || a.shiftNumber - b.shiftNumber);
       setSlots(data);
     });
 
     const qSubs = query(collection(firestore, "examSubjects"), where("sessionId", "==", sessionId));
     const unsubSubs = onSnapshot(qSubs, (snap) => {
-      const data: ExamSubject[] = snap.docs.filter((d) => d.data().isActive !== false).map((d) => ({ id: d.id, ...(d.data() as any) }));
+      const data: ExamSubject[] = snap.docs
+        .filter((d) => d.data().isActive !== false)
+        .map((d) => ({ id: d.id, ...(d.data() as any) }));
       data.sort((a, b) => a.gradeLevel - b.gradeLevel);
       setExamSubjects(data);
     });
 
     const qRooms = query(collection(firestore, "examRooms"), where("sessionId", "==", sessionId));
     const unsubRooms = onSnapshot(qRooms, (snap) => {
-      const data: ExamRoom[] = snap.docs.filter((d) => d.data().isActive !== false).map((d) => ({ id: d.id, ...(d.data() as any) }));
+      const data: ExamRoom[] = snap.docs
+        .filter((d) => d.data().isActive !== false)
+        .map((d) => ({ id: d.id, ...(d.data() as any) }));
       data.sort((a, b) => a.roomNumber - b.roomNumber);
       setRooms(data);
     });
 
     const qSups = query(collection(firestore, "examSupervisorAssignments"), where("sessionId", "==", sessionId));
     const unsubSups = onSnapshot(qSups, (snap) => {
-      const data: ExamSupervisorAssignment[] = snap.docs.filter((d) => d.data().isActive !== false).map((d) => ({ id: d.id, ...(d.data() as any) }));
+      const data: ExamSupervisorAssignment[] = snap.docs
+        .filter((d) => d.data().isActive !== false)
+        .map((d) => ({ id: d.id, ...(d.data() as any) }));
       setSupervisors(data);
       setLoading(false);
     });
@@ -237,7 +244,9 @@ function ExamSessionDetailContent() {
       const list = snap.docs
         .map((d) => ({ id: d.id, ...d.data() }))
         .filter((r: any) => r.isActive !== false)
-        .sort((a: any, b: any) => String(a.name || a.code || a.id).localeCompare(String(b.name || b.code || b.id), "vi", { numeric: true }));
+        .sort((a: any, b: any) =>
+          String(a.name || a.code || a.id).localeCompare(String(b.name || b.code || b.id), "vi", { numeric: true }),
+        );
       setPhysicalRooms(list);
     });
 
@@ -260,14 +269,68 @@ function ExamSessionDetailContent() {
     };
   }, [sessionId]);
 
+  const grades = useMemo(() => session?.gradeLevels || [6, 7, 8, 9], [session?.gradeLevels]);
+
+  // Catalog subjects filtered nicely for the currently selected grade in single subject modal
+  const matchingCatalogSubjects = useMemo(() => {
+    const filtered = catalogSubjects
+      .filter((s) => isSubjectMatchingClassGrade(s, subGradeLevel))
+      .sort((a, b) => {
+        const pA = getSubjectPriority(String(a.name || ""));
+        const pB = getSubjectPriority(String(b.name || ""));
+        if (pA !== pB) return pA - pB;
+        return String(a.name || "").localeCompare(String(b.name || ""), "vi");
+      });
+    return filtered.length > 0 ? filtered : catalogSubjects.filter((s) => s.isActive !== false);
+  }, [catalogSubjects, subGradeLevel]);
+
+  // Slot Modal Helpers (auto-sync time <-> duration!)
+  const handleSlotStartChange = (nextStart: string) => {
+    setSlotStartTime(nextStart);
+    const dur = computeDurationMinutes(nextStart, slotEndTime);
+    if (dur >= 15 && dur <= 180) {
+      setSlotDuration(dur);
+    } else if (slotDuration >= 15 && slotDuration <= 180) {
+      setSlotEndTime(minutesToTime(timeToMinutes(nextStart) + slotDuration));
+    }
+  };
+
+  const handleSlotEndChange = (nextEnd: string) => {
+    setSlotEndTime(nextEnd);
+    const dur = computeDurationMinutes(slotStartTime, nextEnd);
+    if (dur > 0) setSlotDuration(dur);
+  };
+
+  const handleSlotDurationChange = (nextDuration: number) => {
+    setSlotDuration(nextDuration);
+    if (nextDuration >= 15 && nextDuration <= 180 && slotStartTime) {
+      setSlotEndTime(minutesToTime(timeToMinutes(slotStartTime) + nextDuration));
+    }
+  };
+
   const handleOpenCreateSlot = () => {
     setEditingSlotId(null);
-    setSlotDate(session?.startDate || new Date().toISOString().slice(0, 10));
-    setSlotShiftNumber((slots.length % 3) + 1);
-    setSlotStartTime("07:30");
-    setSlotEndTime("09:00");
+    const defaultDate = slots.length > 0 ? slots[slots.length - 1].date : session?.startDate || new Date().toISOString().slice(0, 10);
+    const sameDaySlots = slots.filter((s) => s.date === defaultDate);
+    const nextShift = sameDaySlots.length > 0 ? Math.max(...sameDaySlots.map((s) => s.shiftNumber)) + 1 : 1;
+    const defaultStart = nextShift === 1 ? "07:30" : nextShift === 2 ? "09:15" : nextShift === 3 ? "13:30" : "15:15";
+    setSlotDate(defaultDate);
+    setSlotShiftNumber(Math.min(10, nextShift));
+    setSlotStartTime(defaultStart);
+    setSlotEndTime(minutesToTime(timeToMinutes(defaultStart) + 90));
     setSlotDuration(90);
-    setSlotName(`Ca ${(slots.length % 3) + 1}`);
+    setSlotName(`Ca ${nextShift} (${nextShift <= 2 ? "Sáng" : "Chiều"})`);
+    setSlotModalOpen(true);
+  };
+
+  const handleOpenEditSlot = (slot: ExamSlot) => {
+    setEditingSlotId(slot.id);
+    setSlotDate(slot.date);
+    setSlotShiftNumber(slot.shiftNumber);
+    setSlotStartTime(slot.startTime);
+    setSlotEndTime(slot.endTime);
+    setSlotDuration(slot.durationMinutes);
+    setSlotName(slot.name);
     setSlotModalOpen(true);
   };
 
@@ -276,17 +339,22 @@ function ExamSessionDetailContent() {
       toast.error("Vui lòng nhập đầy đủ ngày và khung giờ thi.");
       return;
     }
+    const exactDur = computeDurationMinutes(slotStartTime, slotEndTime);
+    if (exactDur < 15 || exactDur > 180) {
+      toast.error("Khung giờ ca thi không hợp lệ (thời lượng phải từ 15 đến 180 phút).");
+      return;
+    }
     setSavingSlot(true);
     try {
       await createOrUpdateExamSlot({
         id: editingSlotId || undefined,
         sessionId,
-        name: slotName || `Ca ${slotShiftNumber}`,
+        name: slotName.trim() || `Ca ${slotShiftNumber}`,
         date: slotDate,
         shiftNumber: Number(slotShiftNumber),
         startTime: slotStartTime,
         endTime: slotEndTime,
-        durationMinutes: Number(slotDuration),
+        durationMinutes: exactDur,
         createdBy: "",
         updatedBy: "",
         isActive: true,
@@ -310,13 +378,26 @@ function ExamSessionDetailContent() {
     }
   };
 
-  const handleOpenCreateSubject = () => {
+  const handleOpenCreateSubject = (presetGrade?: number, presetSlotId?: string) => {
+    const targetGrade = presetGrade ?? grades[0] ?? 9;
+    const targetSlot = slots.find((s) => s.id === (presetSlotId || slots[0]?.id));
+    const filteredForGrade = catalogSubjects.filter((s) => isSubjectMatchingClassGrade(s, targetGrade));
     setEditingSubjectId(null);
-    setSubSubjectId(catalogSubjects[0]?.id || "");
-    setSubGradeLevel(session?.gradeLevels?.[0] || 9);
-    setSubSlotId(slots[0]?.id || "");
-    setSubDuration(60);
+    setSubGradeLevel(targetGrade);
+    setSubSlotId(targetSlot?.id || "");
+    setSubSubjectId((filteredForGrade[0] || catalogSubjects[0])?.id || "");
+    setSubDuration(Math.min(60, targetSlot?.durationMinutes || 60));
     setSubPaperFormat("Trắc nghiệm + Tự luận");
+    setSubjectModalOpen(true);
+  };
+
+  const handleOpenEditSubject = (sub: ExamSubject) => {
+    setEditingSubjectId(sub.id);
+    setSubGradeLevel(sub.gradeLevel);
+    setSubSlotId(sub.slotId);
+    setSubSubjectId(sub.subjectId);
+    setSubDuration(sub.durationMinutes);
+    setSubPaperFormat(sub.paperFormat || "Trắc nghiệm + Tự luận");
     setSubjectModalOpen(true);
   };
 
@@ -367,7 +448,15 @@ function ExamSessionDetailContent() {
     setAllocating(true);
     try {
       const res = await generateExamRoomsAndSeating({ sessionId, clearExisting: true });
-      toast.success(`Đã chia thành công ${res.totalRooms} phòng thi cho ${res.totalStudentsAssigned} học sinh!`);
+      const scoreSuffix =
+        isScoreBasedSeating(res.seatingArrangementType) && res.gradePeriodName
+          ? ` • Theo ĐTB "${res.gradePeriodName}" (${res.studentsWithScoreCount ?? 0} HS có điểm)`
+          : "";
+      toast.success(`Đã chia ${res.totalRooms} phòng thi cho ${res.totalStudentsAssigned} lượt thí sinh${scoreSuffix}!`);
+      if (isScoreBasedSeating(res.seatingArrangementType) && (res.studentsWithoutScoreCount ?? 0) > 0) {
+        toast.warning(`Có ${res.studentsWithoutScoreCount} học sinh chưa có điểm TB trong đợt điểm này (đã xếp cuối theo tên ABC).`);
+      }
+      setActiveTab("rooms");
     } catch (err: any) {
       toast.error(err?.message || "Có lỗi khi phân chia phòng thi.");
     } finally {
@@ -388,6 +477,32 @@ function ExamSessionDetailContent() {
     }
   };
 
+  const handleOneClickAllocateAndAssign = async () => {
+    setAllocating(true);
+    try {
+      const seatRes = await generateExamRoomsAndSeating({ sessionId, clearExisting: true });
+      setAllocating(false);
+      setAssigningSup(true);
+      const supRes = await assignExamSupervisors({ sessionId, clearExisting: true });
+      const scoreSuffix =
+        isScoreBasedSeating(seatRes.seatingArrangementType) && seatRes.gradePeriodName
+          ? ` (ĐTB: ${seatRes.gradePeriodName})`
+          : "";
+      toast.success(
+        `Hoàn tất 1 bước: ${seatRes.totalRooms} phòng thi${scoreSuffix} & ${supRes.totalSupervisorsAssigned} lượt giám thị!`,
+      );
+      if (supRes.warnings?.length) {
+        toast.warning(`Có ${supRes.warnings.length} phòng thiếu giám thị. Vui lòng kiểm tra lại.`);
+      }
+      setActiveTab("rooms");
+    } catch (err: any) {
+      toast.error(err?.message || "Có lỗi khi thực hiện chia phòng & phân giám thị.");
+    } finally {
+      setAllocating(false);
+      setAssigningSup(false);
+    }
+  };
+
   const handleFinalizePayroll = async () => {
     if (!confirm("Bạn có chắc muốn chốt đợt kiểm tra và kết chuyển số ca coi thi sang Bảng chấm công & Lương?")) return;
     setFinalizingPayroll(true);
@@ -403,15 +518,18 @@ function ExamSessionDetailContent() {
 
   const handleViewRoomStudents = async (room: ExamRoom) => {
     setSelectedRoom(room);
+    setRoomStudentSearch("");
     setLoadingRoomStudents(true);
     setRoomDetailModalOpen(true);
     try {
       const q = query(collection(firestore, "examStudentAssignments"), where("examRoomId", "==", room.id));
       const snap = await getDocs(q);
-      const list: ExamStudentAssignment[] = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
-      list.sort((a, b) => a.candidateNumber.localeCompare(b.candidateNumber));
+      const list: ExamStudentAssignment[] = snap.docs
+        .filter((d) => d.data().isActive !== false)
+        .map((d) => ({ id: d.id, ...(d.data() as any) }));
+      list.sort((a, b) => (a.deskNumber || 0) - (b.deskNumber || 0) || a.candidateNumber.localeCompare(b.candidateNumber));
       setRoomStudents(list);
-    } catch (err: any) {
+    } catch {
       toast.error("Không thể tải danh sách học sinh phòng thi.");
     } finally {
       setLoadingRoomStudents(false);
@@ -430,7 +548,7 @@ function ExamSessionDetailContent() {
         supervisors,
       });
       toast.success("Đã xuất file Excel tổng hợp lịch thi!");
-    } catch (err: any) {
+    } catch {
       toast.error("Không thể xuất file Excel tổng hợp.");
     } finally {
       setExportingMaster(false);
@@ -449,10 +567,12 @@ function ExamSessionDetailContent() {
         where("sessionId", "==", sessionId)
       );
       const snap = await getDocs(q);
-      const allStudents: ExamStudentAssignment[] = snap.docs.map((d) => ({
-        id: d.id,
-        ...(d.data() as any),
-      }));
+      const allStudents: ExamStudentAssignment[] = snap.docs
+        .filter((d) => d.data().isActive !== false)
+        .map((d) => ({
+          id: d.id,
+          ...(d.data() as any),
+        }));
 
       await exportAllExamRoomsExcel({
         session,
@@ -463,7 +583,7 @@ function ExamSessionDetailContent() {
         allStudents,
       });
       toast.success(`Đã xuất toàn bộ ${rooms.length} phòng thi ra file Excel (mỗi phòng 1 Sheet chuẩn in A4)!`);
-    } catch (err: any) {
+    } catch {
       toast.error("Không thể xuất file Excel toàn bộ phòng thi.");
     } finally {
       setExportingAllRooms(false);
@@ -475,7 +595,9 @@ function ExamSessionDetailContent() {
     try {
       const q = query(collection(firestore, "examStudentAssignments"), where("examRoomId", "==", room.id));
       const snap = await getDocs(q);
-      const list: ExamStudentAssignment[] = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
+      const list: ExamStudentAssignment[] = snap.docs
+        .filter((d) => d.data().isActive !== false)
+        .map((d) => ({ id: d.id, ...(d.data() as any) }));
 
       const sub = examSubjects.find((s) => s.id === room.examSubjectId);
       const slot = slots.find((s) => s.id === room.slotId);
@@ -502,7 +624,7 @@ function ExamSessionDetailContent() {
       });
 
       toast.success(`Đã xuất danh sách phòng thi ${room.roomCode} (chuẩn in A4)!`);
-    } catch (err: any) {
+    } catch {
       toast.error("Không thể xuất file Excel phòng thi.");
     }
   };
@@ -630,8 +752,10 @@ function ExamSessionDetailContent() {
 
   const filteredRooms = useMemo(() => {
     const q = roomSearchQuery.trim().toLowerCase();
-    if (!q) return rooms;
     return rooms.filter((r) => {
+      if (roomGradeFilter !== "all" && String(r.gradeLevel) !== roomGradeFilter) return false;
+      if (roomSlotFilter !== "all" && r.slotId !== roomSlotFilter) return false;
+      if (!q) return true;
       const sub = examSubjects.find((s) => s.id === r.examSubjectId);
       return (
         r.roomCode.toLowerCase().includes(q) ||
@@ -639,7 +763,99 @@ function ExamSessionDetailContent() {
         (sub?.subjectName || "").toLowerCase().includes(q)
       );
     });
-  }, [rooms, examSubjects, roomSearchQuery]);
+  }, [rooms, examSubjects, roomSearchQuery, roomGradeFilter, roomSlotFilter]);
+
+  const filteredRoomStudents = useMemo(() => {
+    const q = roomStudentSearch.trim().toLowerCase();
+    if (!q) return roomStudents;
+    return roomStudents.filter(
+      (st) =>
+        st.studentName.toLowerCase().includes(q) ||
+        st.candidateNumber.toLowerCase().includes(q) ||
+        st.className.toLowerCase().includes(q),
+    );
+  }, [roomStudents, roomStudentSearch]);
+
+  const hasAnyStudentScore = useMemo(
+    () => roomStudents.some((st) => typeof st.averageScore === "number" && Number.isFinite(st.averageScore)),
+    [roomStudents],
+  );
+
+  const uniqueSupDates = useMemo(
+    () => [...new Set(supervisors.map((s) => s.date))].sort(),
+    [supervisors],
+  );
+
+  const filteredSupervisors = useMemo(() => {
+    const q = supSearchQuery.trim().toLowerCase();
+    return supervisors
+      .filter((sup) => {
+        if (supDateFilter !== "all" && sup.date !== supDateFilter) return false;
+        if (!q) return true;
+        return (
+          sup.teacherName.toLowerCase().includes(q) ||
+          (sup.teacherCode || "").toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => a.date.localeCompare(b.date) || a.shiftNumber - b.shiftNumber || a.teacherName.localeCompare(b.teacherName, "vi"));
+  }, [supervisors, supSearchQuery, supDateFilter]);
+
+  const supervisorWorkloadSummary = useMemo(() => {
+    const counts = new Map<string, number>();
+    supervisors.forEach((s) => counts.set(s.teacherId, (counts.get(s.teacherId) ?? 0) + 1));
+    const values = [...counts.values()];
+    if (values.length === 0) return null;
+    const avg = Math.round((supervisors.length / values.length) * 10) / 10;
+    return {
+      teacherCount: values.length,
+      min: Math.min(...values),
+      max: Math.max(...values),
+      avg,
+    };
+  }, [supervisors]);
+
+  const seatingType = (session?.seatingArrangementType || "mixed_grade_abc") as SeatingArrangementType;
+
+  // Guided 4-step workflow status
+  const workflowSteps = [
+    {
+      num: 1,
+      title: "Tạo Ca Thi",
+      detail: slots.length > 0 ? `${slots.length} ca thi` : "Bấm khởi tạo nhanh",
+      done: slots.length > 0,
+      onClick: () => {
+        setActiveTab("slots");
+        if (slots.length === 0) setQuickSlotModalOpen(true);
+      },
+    },
+    {
+      num: 2,
+      title: "Xếp Môn Thi",
+      detail: examSubjects.length > 0 ? `${examSubjects.length} môn đã xếp` : "Điền trên lưới khối × ca",
+      done: examSubjects.length > 0,
+      onClick: () => {
+        setActiveTab("slots");
+        if (slots.length > 0 && examSubjects.length === 0) {
+          setBatchInitialSlotId(undefined);
+          setBatchSubjectModalOpen(true);
+        }
+      },
+    },
+    {
+      num: 3,
+      title: "Chia Phòng & SBD",
+      detail: rooms.length > 0 ? `${rooms.length} phòng thi` : seatingArrangementLabels[seatingType],
+      done: rooms.length > 0 && !session?.requiresReallocation,
+      onClick: () => setActiveTab("rooms"),
+    },
+    {
+      num: 4,
+      title: "Giám Thị & Xuất Hồ Sơ",
+      detail: supervisors.length > 0 ? `${supervisors.length} lượt coi thi` : "Tự động cân bằng tải",
+      done: supervisors.length > 0 && rooms.length > 0 && !session?.requiresReallocation,
+      onClick: () => setActiveTab("supervisors"),
+    },
+  ];
 
   if (!sessionId) {
     return (
@@ -664,34 +880,26 @@ function ExamSessionDetailContent() {
       <PageHeader
         eyebrow={session?.code}
         title={session?.name || "Chi Tiết Đợt Kiểm Tra"}
-        description={`Thời gian thi: ${session?.startDate} đến ${session?.endDate} | Khối: ${session?.gradeLevels?.join(", ")} | Quy cách: ${session?.seatingArrangementType === "mixed_grade_abc" ? "Trộn ABC toàn khối" : "Theo lớp"}`}
+        description={`Thời gian thi: ${session?.startDate || "—"} đến ${session?.endDate || "—"} | Khối: ${grades.join(", ")} | Quy cách: ${seatingArrangementLabels[seatingType] || seatingType}${isScoreBasedSeating(seatingType) && session?.gradePeriodName ? ` (${session.gradePeriodName})` : ""}`}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Link href={`/admin/exam-schedules/matrix?sessionId=${sessionId}`}>
               <Button variant="secondary" size="sm">
                 <LayoutGrid className="h-4 w-4" />
-                Ma Trận Lưới Trực Quan
+                Ma Trận
               </Button>
             </Link>
 
             <Button
               variant="secondary"
               size="sm"
-              onClick={handleAllocateSeating}
-              loading={allocating}
+              onClick={handleOneClickAllocateAndAssign}
+              loading={allocating || assigningSup}
+              disabled={examSubjects.length === 0}
+              title="Tự động chia phòng, cấp SBD và phân công giám thị chỉ với 1 lần bấm"
             >
               <Sparkles className="h-4 w-4 text-amber-500" />
-              Chia Phòng & SBD
-            </Button>
-
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={handleAssignSupervisors}
-              loading={assigningSup}
-            >
-              <UsersRound className="h-4 w-4 text-indigo-500" />
-              Phân Giám Thị
+              Chia Phòng + Giám Thị (1 Bước)
             </Button>
 
             <Button
@@ -699,9 +907,10 @@ function ExamSessionDetailContent() {
               size="sm"
               onClick={handleExportMasterExcel}
               loading={exportingMaster}
+              disabled={slots.length === 0}
             >
               <Download className="h-4 w-4 text-emerald-600" />
-              Xuất Excel Tổng Hợp
+              Excel Tổng Hợp
             </Button>
 
             <Button
@@ -712,7 +921,7 @@ function ExamSessionDetailContent() {
               disabled={rooms.length === 0}
             >
               <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
-              Xuất Tất Cả Phòng Thi
+              In Tất Cả Phòng
             </Button>
 
             <Button
@@ -720,132 +929,182 @@ function ExamSessionDetailContent() {
               size="sm"
               onClick={handleFinalizePayroll}
               loading={finalizingPayroll}
+              disabled={supervisors.length === 0}
             >
               <CheckCircle2 className="h-4 w-4" />
-              Chốt Công Sang Bảng Lương
+              Chốt Công Lương
             </Button>
           </div>
         }
       />
 
+      {/* 4-Step Guided Workflow Bar */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {workflowSteps.map((st) => (
+          <button
+            key={st.num}
+            type="button"
+            onClick={st.onClick}
+            className={`flex items-center gap-3 rounded-2xl border p-3.5 text-left transition hover:shadow-sm ${
+              st.done
+                ? "border-emerald-200 bg-emerald-50/60 dark:bg-emerald-950/20"
+                : "border-border bg-card hover:border-primary/40"
+            }`}
+          >
+            <div
+              className={`grid h-8 w-8 shrink-0 place-items-center rounded-full text-xs font-bold ${
+                st.done ? "bg-emerald-600 text-white" : "bg-primary/10 text-primary"
+              }`}
+            >
+              {st.done ? <Check className="h-4 w-4" /> : st.num}
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-foreground truncate">{st.title}</p>
+              <p className="text-[11px] text-muted-foreground truncate">{st.detail}</p>
+            </div>
+          </button>
+        ))}
+      </div>
+
+      {/* Warning Banners */}
+      {session?.requiresReallocation ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-sm text-amber-900">
+          <span className="flex items-center gap-2 font-medium">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+            Cấu hình lịch thi hoặc quy cách chia phòng đã thay đổi. Hãy chia lại phòng và phân công giám thị để đồng bộ dữ liệu.
+          </span>
+          <Button size="sm" onClick={handleOneClickAllocateAndAssign} loading={allocating || assigningSup}>
+            <Sparkles className="h-3.5 w-3.5" /> Đồng Bộ Ngay (1 Bước)
+          </Button>
+        </div>
+      ) : null}
+      {session?.operation ? (
+        <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800">
+          {session.operation.status === "failed"
+            ? "Thao tác trước bị gián đoạn. Vui lòng chạy lại cùng thao tác để hoàn tất dữ liệu."
+            : "Hệ thống đang xử lý dữ liệu đợt thi."}
+        </p>
+      ) : null}
+
       {/* Tab Selector */}
-      {session?.requiresReallocation ? <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800">Cấu hình thi đã thay đổi. Vui lòng chia lại phòng và phân công giám thị trước khi sử dụng lịch này.</p> : null}
-      {session?.operation ? <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800">{session.operation.status === "failed" ? "Thao tác trước bị gián đoạn. Vui lòng chạy lại cùng thao tác để hoàn tất dữ liệu." : "Hệ thống đang xử lý dữ liệu đợt thi."}</p> : null}
-      <div className="flex border-b border-border">
+      <div className="flex overflow-x-auto border-b border-border">
         <button
           onClick={() => setActiveTab("slots")}
-          className={`flex items-center gap-2 border-b-2 px-5 py-3 text-sm font-semibold transition ${
+          className={`flex shrink-0 items-center gap-2 border-b-2 px-5 py-3 text-sm font-semibold transition ${
             activeTab === "slots"
               ? "border-primary text-primary"
               : "border-transparent text-muted-foreground hover:text-foreground"
           }`}
         >
           <Clock className="h-4 w-4" />
-          Ca Thi & Môn Thi ({slots.length} ca, {examSubjects.length} môn)
+          1. Lịch Ca Thi & Môn Thi ({slots.length} ca, {examSubjects.length} môn)
         </button>
 
         <button
           onClick={() => setActiveTab("rooms")}
-          className={`flex items-center gap-2 border-b-2 px-5 py-3 text-sm font-semibold transition ${
+          className={`flex shrink-0 items-center gap-2 border-b-2 px-5 py-3 text-sm font-semibold transition ${
             activeTab === "rooms"
               ? "border-primary text-primary"
               : "border-transparent text-muted-foreground hover:text-foreground"
           }`}
         >
           <DoorOpen className="h-4 w-4" />
-          Phòng Thi & Thí Sinh ({rooms.length} phòng)
+          2. Chia Phòng Thi & SBD ({rooms.length} phòng)
         </button>
 
         <button
           onClick={() => setActiveTab("supervisors")}
-          className={`flex items-center gap-2 border-b-2 px-5 py-3 text-sm font-semibold transition ${
+          className={`flex shrink-0 items-center gap-2 border-b-2 px-5 py-3 text-sm font-semibold transition ${
             activeTab === "supervisors"
               ? "border-primary text-primary"
               : "border-transparent text-muted-foreground hover:text-foreground"
           }`}
         >
           <UsersRound className="h-4 w-4" />
-          Phân Công Giám Thị ({supervisors.length} lượt phân công)
+          3. Phân Công Giám Thị ({supervisors.length} lượt)
         </button>
       </div>
 
-      {/* TAB 1: SLOTS & SUBJECTS */}
+      {/* TAB 1: SLOTS & INTERACTIVE SCHEDULE BUILDER */}
       {activeTab === "slots" && (
         <div className="space-y-6">
+          {/* Section 1: Slots */}
           <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-foreground">1. Danh Sách Ca Thi</h3>
-              <Button size="sm" onClick={handleOpenCreateSlot}>
-                <Plus className="h-4 w-4" /> Thêm Ca Thi
-              </Button>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-foreground">Bước 1: Thiết Lập Các Ca Thi</h3>
+                <p className="text-xs text-muted-foreground">
+                  Dùng &quot;Khởi Tạo Nhanh Ca Thi&quot; để sinh tự động toàn bộ ca Sáng/Chiều cho nhiều ngày chỉ trong 1 lần bấm.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="primary" onClick={() => setQuickSlotModalOpen(true)}>
+                  <Sparkles className="h-4 w-4" /> Khởi Tạo Nhanh Ca Thi
+                </Button>
+                <Button size="sm" variant="secondary" onClick={handleOpenCreateSlot}>
+                  <Plus className="h-4 w-4" /> Thêm 1 Ca
+                </Button>
+              </div>
             </div>
 
             {slots.length === 0 ? (
-              <Card className="p-8 text-center text-sm text-muted-foreground">
-                Chưa có ca thi nào được tạo. Bấm "Thêm Ca Thi" để bắt đầu thiết lập thời gian.
-              </Card>
-            ) : (
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {slots.map((slot) => (
-                  <Card key={slot.id} className="p-4 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="rounded-md bg-primary/10 px-2 py-0.5 text-xs font-bold text-primary">
-                        Ca {slot.shiftNumber}
-                      </span>
-                      <button
-                        onClick={() => handleDeleteSlot(slot.id)}
-                        className="text-muted-foreground hover:text-destructive"
-                        title="Xóa ca thi"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                    <h4 className="font-bold">{slot.name}</h4>
-                    <div className="text-xs text-muted-foreground space-y-1">
-                      <p>Ngày: <strong>{slot.date}</strong></p>
-                      <p>Thời gian: <strong>{slot.startTime} – {slot.endTime}</strong> ({slot.durationMinutes} phút)</p>
-                    </div>
-                  </Card>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="space-y-3 pt-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-foreground">2. Danh Sách Môn Thi Theo Khối</h3>
-              <Button size="sm" onClick={handleOpenCreateSubject} disabled={slots.length === 0}>
-                <Plus className="h-4 w-4" /> Thêm Môn Thi
-              </Button>
-            </div>
-
-            {examSubjects.length === 0 ? (
-              <Card className="p-8 text-center text-sm text-muted-foreground">
-                Chưa có môn thi nào. Vui lòng thêm môn thi và gán vào ca thi tương ứng.
+              <Card className="p-8 text-center space-y-3">
+                <p className="text-sm text-muted-foreground">
+                  Chưa có ca thi nào được tạo. Hãy bấm nút bên dưới để tự động tạo nhanh các ca thi theo ngày của đợt kiểm tra.
+                </p>
+                <div className="flex justify-center gap-2">
+                  <Button size="sm" onClick={() => setQuickSlotModalOpen(true)}>
+                    <Sparkles className="h-4 w-4" /> Khởi Tạo Nhanh Ca Thi
+                  </Button>
+                  <Button size="sm" variant="secondary" onClick={handleOpenCreateSlot}>
+                    <Plus className="h-4 w-4" /> Thêm Thủ Công
+                  </Button>
+                </div>
               </Card>
             ) : (
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                {examSubjects.map((sub) => {
-                  const slot = slots.find((s) => s.id === sub.slotId);
-
+                {slots.map((slot) => {
+                  const subCount = examSubjects.filter((es) => es.slotId === slot.id).length;
                   return (
-                    <Card key={sub.id} className="p-4 space-y-2">
+                    <Card key={slot.id} className="p-4 space-y-2 hover:shadow-sm transition">
                       <div className="flex items-center justify-between">
-                        <span className="rounded-md bg-amber-500/10 px-2 py-0.5 text-xs font-bold text-amber-700">
-                          Khối {sub.gradeLevel}
+                        <span className="rounded-md bg-primary/10 px-2 py-0.5 text-xs font-bold text-primary">
+                          Ca {slot.shiftNumber} • {slot.durationMinutes}p
                         </span>
-                        <button
-                          onClick={() => handleDeleteSubject(sub.id)}
-                          className="text-muted-foreground hover:text-destructive"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditSlot(slot)}
+                            className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                            title="Sửa ca thi"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSlot(slot.id)}
+                            className="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                            title="Xóa ca thi"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
-                      <h4 className="text-base font-bold">{sub.subjectName}</h4>
-                      <div className="text-xs text-muted-foreground space-y-1">
-                        <p>Ca thi: <strong>{slot?.name || "—"}</strong> ({slot?.date})</p>
-                        <p>Thời lượng: <strong>{sub.durationMinutes} phút</strong></p>
-                        <p>Hình thức: <strong>{sub.paperFormat}</strong></p>
+                      <h4 className="font-bold text-sm">{slot.name}</h4>
+                      <div className="text-xs text-muted-foreground space-y-0.5">
+                        <p className="flex items-center gap-1">
+                          <Calendar className="h-3 w-3" />
+                          <strong>{slot.date}</strong>
+                        </p>
+                        <p className="flex items-center gap-1">
+                          <Clock className="h-3 w-3" />
+                          <strong>
+                            {slot.startTime} – {slot.endTime}
+                          </strong>
+                        </p>
+                        <p className="text-[11px] text-primary font-medium pt-0.5">
+                          Đã xếp: {subCount}/{grades.length} khối
+                        </p>
                       </div>
                     </Card>
                   );
@@ -853,33 +1112,215 @@ function ExamSessionDetailContent() {
               </div>
             )}
           </div>
+
+          {/* Section 2: Interactive Schedule Builder Grid (Khối × Ca Thi) */}
+          <div className="space-y-3 pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-foreground">
+                  Bước 2: Lưới Xếp Lịch Môn Thi Trực Quan (Khối × Ca Thi)
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  Bấm trực tiếp vào bất kỳ ô nào trên lưới để xếp/sửa môn thi, hoặc bấm &quot;Xếp Nhanh Nhiều Khối / Tự Động&quot;.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={slots.length === 0}
+                  onClick={() => {
+                    setBatchInitialSlotId(undefined);
+                    setBatchSubjectModalOpen(true);
+                  }}
+                >
+                  <Wand2 className="h-4 w-4" /> Xếp Nhanh Nhiều Khối / Tự Động
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => handleOpenCreateSubject()} disabled={slots.length === 0}>
+                  <Plus className="h-4 w-4" /> Thêm 1 Môn
+                </Button>
+              </div>
+            </div>
+
+            {slots.length === 0 ? (
+              <Card className="p-8 text-center text-sm text-muted-foreground">
+                Hãy tạo ít nhất 1 ca thi ở Bước 1 để mở lưới xếp lịch môn thi.
+              </Card>
+            ) : (
+              <div className="overflow-x-auto rounded-2xl border border-border bg-card shadow-sm">
+                <table className="w-full border-collapse text-left">
+                  <thead>
+                    <tr className="border-b border-border bg-muted/60 text-xs font-bold text-muted-foreground">
+                      <th className="sticky left-0 z-10 w-28 border-r border-border bg-muted/85 p-3.5 uppercase">
+                        Khối Lớp
+                      </th>
+                      {slots.map((slot) => (
+                        <th key={slot.id} className="min-w-[200px] border-r border-border p-3">
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <span className="inline-block rounded bg-primary/10 px-1.5 py-0.5 text-[11px] font-bold text-primary">
+                                {slot.name}
+                              </span>
+                              <p className="mt-1 text-xs font-bold text-foreground">{slot.date}</p>
+                              <p className="text-[11px] font-mono text-muted-foreground">
+                                {slot.startTime}–{slot.endTime} ({slot.durationMinutes}p)
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setBatchInitialSlotId(slot.id);
+                                setBatchSubjectModalOpen(true);
+                              }}
+                              className="rounded-lg border border-primary/25 bg-primary/5 px-2 py-1 text-[11px] font-semibold text-primary hover:bg-primary/15"
+                              title="Xếp cùng 1 môn cho nhiều khối trong ca này"
+                            >
+                              + Cả khối
+                            </button>
+                          </div>
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border text-sm">
+                    {grades.map((grade) => (
+                      <tr key={grade} className="hover:bg-muted/10">
+                        <td className="sticky left-0 z-10 border-r border-border bg-muted/35 p-3.5 font-bold text-foreground">
+                          <div className="flex items-center gap-1.5">
+                            <GraduationCap className="h-4 w-4 text-primary" />
+                            <span>Khối {grade}</span>
+                          </div>
+                        </td>
+                        {slots.map((slot) => {
+                          const cellSub = examSubjects.find(
+                            (es) => es.slotId === slot.id && Number(es.gradeLevel) === Number(grade),
+                          );
+                          return (
+                            <td key={slot.id} className="border-r border-border p-2.5 align-top">
+                              {cellSub ? (
+                                <div className="group rounded-xl border border-primary/25 bg-primary/[0.04] p-2.5 space-y-1.5 transition hover:border-primary">
+                                  <div className="flex items-start justify-between gap-1">
+                                    <span className="text-xs font-bold text-foreground leading-snug">
+                                      {cellSub.subjectName}
+                                    </span>
+                                    <div className="flex items-center gap-0.5 shrink-0">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenEditSubject(cellSub)}
+                                        className="rounded p-1 text-muted-foreground hover:bg-background hover:text-primary"
+                                        title="Sửa môn thi"
+                                      >
+                                        <Pencil className="h-3 w-3" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeleteSubject(cellSub.id)}
+                                        className="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                                        title="Xóa môn thi"
+                                      >
+                                        <Trash2 className="h-3 w-3" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                                    <span className="rounded bg-primary/15 px-1.5 py-0.5 font-semibold text-primary">
+                                      {cellSub.durationMinutes}p
+                                    </span>
+                                    <span className="truncate">{cellSub.paperFormat}</span>
+                                  </div>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenCreateSubject(grade, slot.id)}
+                                  className="flex h-16 w-full items-center justify-center gap-1 rounded-xl border border-dashed border-border text-xs font-medium text-muted-foreground transition hover:border-primary hover:bg-primary/5 hover:text-primary"
+                                >
+                                  <Plus className="h-3.5 w-3.5" /> Xếp môn
+                                </button>
+                              )}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {examSubjects.length > 0 && (
+              <div className="flex justify-end pt-2">
+                <Button onClick={() => setActiveTab("rooms")}>
+                  Tiếp Theo: Chọn Cách Chia Phòng (ABC / ĐTB Khối) →
+                </Button>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
-      {/* TAB 2: ROOMS & STUDENTS */}
+      {/* TAB 2: ROOMS & STUDENTS (WITH ĐTB SEATING CONFIG) */}
       {activeTab === "rooms" && (
-        <div className="space-y-4">
+        <div className="space-y-5">
+          {/* Inline Seating Configuration & ĐTB Preview Panel */}
+          <SeatingConfigPanel
+            session={session}
+            physicalRoomsCount={physicalRooms.length}
+            hasSubjects={examSubjects.length > 0}
+            allocating={allocating}
+            assigningSup={assigningSup}
+            onAllocateRooms={handleAllocateSeating}
+            onOneClickAllocateAndAssign={handleOneClickAllocateAndAssign}
+          />
+
           {rooms.length === 0 ? (
             <EmptyState
               title="Chưa có phòng thi nào"
-              description="Hãy bấm 'Chia Phòng & SBD' ở góc trên để hệ thống tự động gom học sinh và tạo phòng thi từ danh mục phòng học."
+              description="Chọn quy cách chia phòng (ABC, theo lớp, hoặc theo Điểm trung bình khối) ở bảng cấu hình phía trên rồi bấm 'Chia Phòng & SBD'."
               action={
-                <Button onClick={handleAllocateSeating} loading={allocating}>
+                <Button onClick={handleAllocateSeating} loading={allocating} disabled={examSubjects.length === 0}>
                   <Sparkles className="h-4 w-4 text-amber-500" /> Tự Động Chia Phòng & SBD
                 </Button>
               }
             />
           ) : (
             <div className="space-y-4">
-              <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
-                <div className="relative w-full sm:w-80">
-                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                  <Input
-                    placeholder="Tìm mã phòng, phòng học, môn..."
-                    className="pl-9"
-                    value={roomSearchQuery}
-                    onChange={(e) => setRoomSearchQuery(e.target.value)}
-                  />
+              {/* Smart Room Filters */}
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex flex-wrap items-center gap-2 flex-1">
+                  <div className="relative w-full sm:w-64">
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                    <Input
+                      placeholder="Tìm mã phòng, phòng học, môn..."
+                      className="pl-9 h-10 text-xs"
+                      value={roomSearchQuery}
+                      onChange={(e) => setRoomSearchQuery(e.target.value)}
+                    />
+                  </div>
+                  <select
+                    className="h-10 rounded-xl border border-border bg-background px-3 text-xs font-medium"
+                    value={roomGradeFilter}
+                    onChange={(e) => setRoomGradeFilter(e.target.value)}
+                  >
+                    <option value="all">Tất cả khối</option>
+                    {grades.map((g) => (
+                      <option key={g} value={String(g)}>
+                        Khối {g}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    className="h-10 rounded-xl border border-border bg-background px-3 text-xs font-medium"
+                    value={roomSlotFilter}
+                    onChange={(e) => setRoomSlotFilter(e.target.value)}
+                  >
+                    <option value="all">Tất cả ca thi</option>
+                    {slots.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({s.date})
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div className="text-xs text-muted-foreground">
                   Hiển thị <strong>{filteredRooms.length} / {rooms.length}</strong> phòng thi
@@ -891,16 +1332,29 @@ function ExamSessionDetailContent() {
                   const sub = examSubjects.find((s) => s.id === room.examSubjectId);
                   const slot = slots.find((s) => s.id === room.slotId);
                   const roomSups = supervisors.filter((s) => s.examRoomId === room.id);
+                  const hasScoreStats = typeof room.averageScoreAvg === "number" && Number.isFinite(room.averageScoreAvg);
+                  const missingSup = roomSups.length < (session?.supervisorsPerRoom || 2);
 
                   return (
                     <Card key={room.id} className="p-5 space-y-3 transition hover:shadow-md">
-                      <div className="flex items-center justify-between">
-                        <span className="rounded-md bg-primary px-2.5 py-0.5 text-xs font-bold text-primary-foreground">
-                          {room.roomCode}
-                        </span>
-                        <span className="text-xs font-semibold text-muted-foreground">
-                          Khối {room.gradeLevel}
-                        </span>
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div className="flex items-center gap-1.5">
+                          <span className="rounded-md bg-primary px-2.5 py-0.5 text-xs font-bold text-primary-foreground">
+                            {room.roomCode}
+                          </span>
+                          <span className="rounded-md bg-muted px-2 py-0.5 text-xs font-semibold text-foreground">
+                            Khối {room.gradeLevel}
+                          </span>
+                        </div>
+                        {hasScoreStats && (
+                          <span
+                            className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-semibold text-emerald-800"
+                            title={`Phạm vi ĐTB: ${room.averageScoreMin} – ${room.averageScoreMax} (${room.scoredStudentCount || 0} HS có điểm)`}
+                          >
+                            <Award className="h-3 w-3" />
+                            ĐTB {room.averageScoreMin}–{room.averageScoreMax} (TB {room.averageScoreAvg})
+                          </span>
+                        )}
                       </div>
 
                       <div className="space-y-1.5">
@@ -920,7 +1374,7 @@ function ExamSessionDetailContent() {
                           </Button>
                         </div>
                         <p className="text-xs text-muted-foreground">
-                          Môn: <strong>{sub?.subjectName || "—"}</strong> | Ngày: {slot?.date} (Ca {slot?.shiftNumber}: {slot?.startTime}–{slot?.endTime})
+                          Môn: <strong>{sub?.subjectName || "—"}</strong> | {slot?.date} (Ca {slot?.shiftNumber}: {slot?.startTime}–{slot?.endTime})
                         </p>
                         <p className="text-xs text-muted-foreground">
                           Sĩ số: <strong className="text-foreground">{room.studentCount} thí sinh</strong>
@@ -928,7 +1382,11 @@ function ExamSessionDetailContent() {
                       </div>
 
                       {/* Giám thị coi thi */}
-                      <div className="rounded-xl border border-border/60 bg-muted/30 p-2.5 text-xs space-y-1.5">
+                      <div
+                        className={`rounded-xl border p-2.5 text-xs space-y-1.5 ${
+                          missingSup ? "border-amber-200 bg-amber-50/40" : "border-border/60 bg-muted/30"
+                        }`}
+                      >
                         <div className="flex items-center justify-between">
                           <span className="font-semibold text-muted-foreground flex items-center gap-1">
                             <UsersRound className="h-3.5 w-3.5 text-indigo-500" /> Giám thị:
@@ -1005,28 +1463,58 @@ function ExamSessionDetailContent() {
           {supervisors.length === 0 ? (
             <EmptyState
               title="Chưa phân công giám thị"
-              description="Bấm 'Phân Giám Thị' ở góc trên để chạy thuật toán phân bổ giáo viên chống trùng môn, trùng ca; hoặc tự phân công thủ công theo phòng."
+              description="Bấm 'Phân Giám Thị Tự Động' để chạy thuật toán phân bổ giáo viên chống trùng môn, trùng ca và cân bằng số ca coi thi."
               action={
-                <Button onClick={handleAssignSupervisors} loading={assigningSup}>
+                <Button onClick={handleAssignSupervisors} loading={assigningSup} disabled={rooms.length === 0}>
                   <UsersRound className="h-4 w-4" /> Phân Giám Thị Tự Động
                 </Button>
               }
             />
           ) : (
             <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <p className="text-sm font-medium text-muted-foreground">
-                  Đã phân công tổng cộng <strong>{supervisors.length} lượt giám thị</strong>.
-                </p>
-                {rooms.length > 0 && (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => handleOpenAssignSup(rooms[0])}
+              {/* Workload Summary & Toolbar */}
+              <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative w-60">
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                    <Input
+                      placeholder="Tìm tên / mã giáo viên..."
+                      className="pl-9 h-10 text-xs"
+                      value={supSearchQuery}
+                      onChange={(e) => setSupSearchQuery(e.target.value)}
+                    />
+                  </div>
+                  <select
+                    className="h-10 rounded-xl border border-border bg-background px-3 text-xs font-medium"
+                    value={supDateFilter}
+                    onChange={(e) => setSupDateFilter(e.target.value)}
                   >
-                    <Plus className="h-4 w-4" /> Phân Công Theo Phòng
+                    <option value="all">Tất cả ngày thi</option>
+                    {uniqueSupDates.map((d) => (
+                      <option key={d} value={d}>
+                        Ngày {d}
+                      </option>
+                    ))}
+                  </select>
+                  {supervisorWorkloadSummary && (
+                    <span className="rounded-xl border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                      <strong>{supervisorWorkloadSummary.teacherCount} GV</strong> • TB{" "}
+                      <strong>{supervisorWorkloadSummary.avg} ca/GV</strong> (ít nhất{" "}
+                      {supervisorWorkloadSummary.min}, nhiều nhất {supervisorWorkloadSummary.max})
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <Button size="sm" variant="secondary" onClick={handleAssignSupervisors} loading={assigningSup}>
+                    <RefreshCw className="h-3.5 w-3.5" /> Phân Lại Tự Động
                   </Button>
-                )}
+                  {rooms.length > 0 && (
+                    <Button size="sm" variant="secondary" onClick={() => handleOpenAssignSup(rooms[0])}>
+                      <Plus className="h-4 w-4" /> Xếp Theo Phòng
+                    </Button>
+                  )}
+                </div>
               </div>
 
               <Card className="overflow-x-auto">
@@ -1045,7 +1533,7 @@ function ExamSessionDetailContent() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
-                    {supervisors.map((sup) => {
+                    {filteredSupervisors.map((sup) => {
                       const room = rooms.find((r) => r.id === sup.examRoomId);
 
                       return (
@@ -1082,12 +1570,19 @@ function ExamSessionDetailContent() {
                             )}
                           </td>
                           <td className="p-3">
-                            <select aria-label={`Điểm danh ${sup.teacherName}`} className="rounded border border-border bg-background p-2 text-xs"
-                              value={sup.checkinStatus} disabled={sup.payrollRecorded || session?.status === "locked" || session?.status === "completed"}
+                            <select
+                              aria-label={`Điểm danh ${sup.teacherName}`}
+                              className="rounded border border-border bg-background p-2 text-xs"
+                              value={sup.checkinStatus}
+                              disabled={sup.payrollRecorded || session?.status === "locked" || session?.status === "completed"}
                               onChange={async (event) => {
-                                try { await recordExamDutyAttendance(sup.id, event.target.value as typeof sup.checkinStatus); }
-                                catch (error: any) { toast.error(error?.message || "Không thể lưu điểm danh."); }
-                              }}>
+                                try {
+                                  await recordExamDutyAttendance(sup.id, event.target.value as typeof sup.checkinStatus);
+                                } catch (error: any) {
+                                  toast.error(error?.message || "Không thể lưu điểm danh.");
+                                }
+                              }}
+                            >
                               <option value="not_started">Chưa xác nhận</option>
                               <option value="present">Có mặt</option>
                               <option value="late">Đi trễ</option>
@@ -1126,8 +1621,29 @@ function ExamSessionDetailContent() {
         </div>
       )}
 
-      {/* Modal Tạo/Sửa Ca thi */}
-      <Modal open={slotModalOpen} onOpenChange={setSlotModalOpen} title="Thêm / Chỉnh Sửa Ca Thi">
+      {/* Quick Modals */}
+      <QuickSlotGeneratorModal
+        open={quickSlotModalOpen}
+        onOpenChange={setQuickSlotModalOpen}
+        session={session}
+        existingSlots={slots}
+      />
+      <BatchSubjectAssignModal
+        open={batchSubjectModalOpen}
+        onOpenChange={setBatchSubjectModalOpen}
+        session={session}
+        slots={slots}
+        examSubjects={examSubjects}
+        catalogSubjects={catalogSubjects}
+        initialSlotId={batchInitialSlotId}
+      />
+
+      {/* Modal Tạo/Sửa 1 Ca thi (Auto-sync time & duration) */}
+      <Modal
+        open={slotModalOpen}
+        onOpenChange={setSlotModalOpen}
+        title={editingSlotId ? "Chỉnh Sửa Ca Thi" : "Thêm Ca Thi Mới"}
+      >
         <div className="space-y-4">
           <div>
             <Label>Tên ca thi *</Label>
@@ -1158,11 +1674,11 @@ function ExamSessionDetailContent() {
           <div className="grid grid-cols-3 gap-4">
             <div>
               <Label>Giờ bắt đầu *</Label>
-              <Input type="time" value={slotStartTime} onChange={(e) => setSlotStartTime(e.target.value)} />
+              <Input type="time" value={slotStartTime} onChange={(e) => handleSlotStartChange(e.target.value)} />
             </div>
             <div>
               <Label>Giờ kết thúc *</Label>
-              <Input type="time" value={slotEndTime} onChange={(e) => setSlotEndTime(e.target.value)} />
+              <Input type="time" value={slotEndTime} onChange={(e) => handleSlotEndChange(e.target.value)} />
             </div>
             <div>
               <Label>Thời lượng (phút)</Label>
@@ -1171,9 +1687,27 @@ function ExamSessionDetailContent() {
                 min={15}
                 max={180}
                 value={slotDuration}
-                onChange={(e) => setSlotDuration(Number(e.target.value))}
+                onChange={(e) => handleSlotDurationChange(Number(e.target.value))}
               />
             </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-muted-foreground">Chọn nhanh thời lượng:</span>
+            {[45, 60, 90, 120].map((d) => (
+              <button
+                key={d}
+                type="button"
+                onClick={() => handleSlotDurationChange(d)}
+                className={`rounded-lg border px-2.5 py-1 font-semibold transition ${
+                  slotDuration === d
+                    ? "border-primary bg-primary text-primary-foreground"
+                    : "border-border bg-background text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {d} phút
+              </button>
+            ))}
           </div>
 
           <div className="flex justify-end gap-3 pt-4">
@@ -1187,25 +1721,13 @@ function ExamSessionDetailContent() {
         </div>
       </Modal>
 
-      {/* Modal Tạo/Sửa Môn thi */}
-      <Modal open={subjectModalOpen} onOpenChange={setSubjectModalOpen} title="Thêm Môn Thi Vào Đợt Kiểm Tra">
+      {/* Modal Tạo/Sửa 1 Môn thi */}
+      <Modal
+        open={subjectModalOpen}
+        onOpenChange={setSubjectModalOpen}
+        title={editingSubjectId ? "Chỉnh Sửa Môn Thi" : "Xếp Môn Thi Vào Ca"}
+      >
         <div className="space-y-4">
-          <div>
-            <Label>Môn học *</Label>
-            <select
-              className="h-11 w-full rounded-xl border border-border bg-background px-3 text-sm"
-              value={subSubjectId}
-              onChange={(e) => setSubSubjectId(e.target.value)}
-            >
-              <option value="">-- Chọn môn học --</option>
-              {catalogSubjects.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name} ({s.code})
-                </option>
-              ))}
-            </select>
-          </div>
-
           <div className="grid grid-cols-2 gap-4">
             <div>
               <Label>Khối lớp *</Label>
@@ -1214,7 +1736,7 @@ function ExamSessionDetailContent() {
                 value={subGradeLevel}
                 onChange={(e) => setSubGradeLevel(Number(e.target.value))}
               >
-                {[6, 7, 8, 9].map((g) => (
+                {grades.map((g) => (
                   <option key={g} value={g}>
                     Khối {g}
                   </option>
@@ -1226,28 +1748,66 @@ function ExamSessionDetailContent() {
               <select
                 className="h-11 w-full rounded-xl border border-border bg-background px-3 text-sm"
                 value={subSlotId}
-                onChange={(e) => setSubSlotId(e.target.value)}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setSubSlotId(nextId);
+                  const found = slots.find((s) => s.id === nextId);
+                  if (found && subDuration > found.durationMinutes) setSubDuration(found.durationMinutes);
+                }}
               >
                 <option value="">-- Chọn ca thi --</option>
                 {slots.map((s) => (
                   <option key={s.id} value={s.id}>
-                    {s.name} (Ngày {s.date}, Ca {s.shiftNumber})
+                    {s.name} ({s.date}, {s.durationMinutes}p)
                   </option>
                 ))}
               </select>
             </div>
           </div>
 
+          <div>
+            <Label>Môn học (tự lọc theo Khối {subGradeLevel}) *</Label>
+            <select
+              className="h-11 w-full rounded-xl border border-border bg-background px-3 text-sm"
+              value={subSubjectId}
+              onChange={(e) => setSubSubjectId(e.target.value)}
+            >
+              <option value="">-- Chọn môn học --</option>
+              {matchingCatalogSubjects.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} {s.code ? `(${s.code})` : ""}
+                </option>
+              ))}
+            </select>
+          </div>
+
           <div className="grid grid-cols-2 gap-4">
             <div>
               <Label>Thời lượng làm bài (phút)</Label>
-              <Input
-                type="number"
-                min={15}
-                max={180}
-                value={subDuration}
-                onChange={(e) => setSubDuration(Number(e.target.value))}
-              />
+              <div className="flex items-center gap-1.5">
+                <Input
+                  type="number"
+                  min={15}
+                  max={slots.find((s) => s.id === subSlotId)?.durationMinutes || 180}
+                  value={subDuration}
+                  onChange={(e) => setSubDuration(Number(e.target.value))}
+                />
+                {[45, 60, 90].map((d) => {
+                  const maxAllowed = slots.find((s) => s.id === subSlotId)?.durationMinutes || 180;
+                  return (
+                    <Button
+                      key={d}
+                      type="button"
+                      size="sm"
+                      variant={subDuration === d ? "primary" : "secondary"}
+                      disabled={d > maxAllowed}
+                      onClick={() => setSubDuration(d)}
+                    >
+                      {d}p
+                    </Button>
+                  );
+                })}
+              </div>
             </div>
             <div>
               <Label>Hình thức thi</Label>
@@ -1275,27 +1835,43 @@ function ExamSessionDetailContent() {
         </div>
       </Modal>
 
-      {/* Modal Xem Thí Sinh Phòng Thi */}
+      {/* Modal Xem Thí Sinh Phòng Thi (có cột ĐTB & tìm kiếm nhanh) */}
       <Modal
         open={roomDetailModalOpen}
         onOpenChange={setRoomDetailModalOpen}
+        wide
         title={`Danh Sách Thí Sinh — ${selectedRoom?.roomCode} (${selectedRoom?.physicalRoomName})`}
       >
         <div className="space-y-4">
-          <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <p>
-              Tổng số: <strong>{roomStudents.length} học sinh</strong> | Khối:{" "}
-              <strong>{selectedRoom?.gradeLevel}</strong>
-            </p>
-            {selectedRoom && (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => handleExportSingleRoom(selectedRoom)}
-              >
-                <Download className="h-3.5 w-3.5 text-emerald-600" /> Xuất Excel
-              </Button>
-            )}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-2">
+              <span>
+                Tổng số: <strong className="text-foreground">{roomStudents.length} học sinh</strong> | Khối:{" "}
+                <strong className="text-foreground">{selectedRoom?.gradeLevel}</strong>
+              </span>
+              {typeof selectedRoom?.averageScoreAvg === "number" && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 font-semibold text-emerald-800">
+                  <Award className="h-3.5 w-3.5" />
+                  ĐTB phòng: {selectedRoom.averageScoreAvg} (từ {selectedRoom.averageScoreMin} đến {selectedRoom.averageScoreMax})
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="relative w-48">
+                <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+                <Input
+                  placeholder="Tìm SBD, họ tên, lớp..."
+                  className="h-8 pl-8 text-xs"
+                  value={roomStudentSearch}
+                  onChange={(e) => setRoomStudentSearch(e.target.value)}
+                />
+              </div>
+              {selectedRoom && (
+                <Button size="sm" variant="secondary" onClick={() => handleExportSingleRoom(selectedRoom)}>
+                  <Download className="h-3.5 w-3.5 text-emerald-600" /> Xuất Excel
+                </Button>
+              )}
+            </div>
           </div>
 
           {loadingRoomStudents ? (
@@ -1303,27 +1879,35 @@ function ExamSessionDetailContent() {
               <RefreshCw className="h-6 w-6 animate-spin text-primary" />
             </div>
           ) : (
-            <div className="max-h-96 overflow-y-auto">
+            <div className="max-h-[26rem] overflow-y-auto rounded-xl border border-border">
               <table className="w-full text-left text-xs">
-                <thead className="border-b border-border bg-muted/50 font-semibold uppercase text-muted-foreground sticky top-0">
+                <thead className="border-b border-border bg-muted/60 font-semibold uppercase text-muted-foreground sticky top-0">
                   <tr>
-                    <th className="p-2">STT</th>
-                    <th className="p-2">SBD</th>
-                    <th className="p-2">Họ và tên</th>
-                    <th className="p-2">Lớp</th>
-                    <th className="p-2">Số bàn</th>
-                    <th className="p-2 text-right">Chuyển phòng</th>
+                    <th className="p-2.5">STT</th>
+                    <th className="p-2.5">SBD</th>
+                    <th className="p-2.5">Họ và tên</th>
+                    <th className="p-2.5">Lớp</th>
+                    {hasAnyStudentScore && <th className="p-2.5 text-center">ĐTB Khối</th>}
+                    <th className="p-2.5 text-center">Số bàn</th>
+                    <th className="p-2.5 text-right">Chuyển phòng</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
-                  {roomStudents.map((st, idx) => (
+                  {filteredRoomStudents.map((st, idx) => (
                     <tr key={st.id} className="hover:bg-muted/30">
-                      <td className="p-2">{idx + 1}</td>
-                      <td className="p-2 font-mono font-bold text-primary">{st.candidateNumber}</td>
-                      <td className="p-2 font-medium">{st.studentName}</td>
-                      <td className="p-2">{st.className}</td>
-                      <td className="p-2">{st.deskNumber}</td>
-                      <td className="p-2 text-right">
+                      <td className="p-2.5">{idx + 1}</td>
+                      <td className="p-2.5 font-mono font-bold text-primary">{st.candidateNumber}</td>
+                      <td className="p-2.5 font-medium">{st.studentName}</td>
+                      <td className="p-2.5">{st.className}</td>
+                      {hasAnyStudentScore && (
+                        <td className="p-2.5 text-center">
+                          <span className={`inline-block rounded-full px-2 py-0.5 text-[11px] font-bold ${scoreBadgeClass(st.averageScore)}`}>
+                            {typeof st.averageScore === "number" ? st.averageScore.toFixed(1) : "Chưa có"}
+                          </span>
+                        </td>
+                      )}
+                      <td className="p-2.5 text-center font-semibold">{st.deskNumber}</td>
+                      <td className="p-2.5 text-right">
                         <Button
                           variant="ghost"
                           size="sm"
@@ -1459,9 +2043,22 @@ function ExamSessionDetailContent() {
       >
         <div className="space-y-4">
           <div className="rounded-xl bg-muted/40 p-3 text-xs space-y-1">
-            <p>Thí sinh: <strong>{studentToMove?.studentName}</strong> (SBD: <strong>{studentToMove?.candidateNumber}</strong>)</p>
-            <p>Lớp: <strong>{studentToMove?.className}</strong></p>
-            <p>Phòng hiện tại: <strong>{rooms.find((r) => r.id === studentToMove?.examRoomId)?.roomCode} ({rooms.find((r) => r.id === studentToMove?.examRoomId)?.physicalRoomName})</strong></p>
+            <p>
+              Thí sinh: <strong>{studentToMove?.studentName}</strong> (SBD: <strong>{studentToMove?.candidateNumber}</strong>)
+            </p>
+            <p>
+              Lớp: <strong>{studentToMove?.className}</strong>
+              {typeof studentToMove?.averageScore === "number" ? (
+                <span> • ĐTB: <strong>{studentToMove.averageScore.toFixed(1)}</strong></span>
+              ) : null}
+            </p>
+            <p>
+              Phòng hiện tại:{" "}
+              <strong>
+                {rooms.find((r) => r.id === studentToMove?.examRoomId)?.roomCode} (
+                {rooms.find((r) => r.id === studentToMove?.examRoomId)?.physicalRoomName})
+              </strong>
+            </p>
           </div>
 
           <div>
@@ -1481,7 +2078,8 @@ function ExamSessionDetailContent() {
                 )
                 .map((r) => (
                   <option key={r.id} value={r.id}>
-                    {r.roomCode} — {r.physicalRoomName} (Hiện có: {r.studentCount} HS)
+                    {r.roomCode} — {r.physicalRoomName} (Hiện có: {r.studentCount} HS
+                    {typeof r.averageScoreAvg === "number" ? `, ĐTB ${r.averageScoreAvg}` : ""})
                   </option>
                 ))}
             </select>

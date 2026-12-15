@@ -17,7 +17,9 @@ import {
   Unlock,
   Trash2,
   Search,
+  Sparkles,
 } from "lucide-react";
+import Link from "next/link";
 import * as XLSX from "xlsx";
 import {
   collection,
@@ -742,7 +744,15 @@ export default function BghGradesPage() {
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {selectedPeriodId && (
+              <Link href={`/admin/exam-schedules?gradePeriodId=${selectedPeriodId}`}>
+                <Button variant="primary" size="sm" className="gap-1.5" title="Tạo đợt kiểm tra và chia phòng thi theo điểm trung bình học sinh khối từ đợt điểm này">
+                  <Sparkles className="h-4 w-4" />
+                  Chia phòng thi theo ĐTB đợt này
+                </Button>
+              </Link>
+            )}
             <Button
               variant="secondary"
               size="sm"

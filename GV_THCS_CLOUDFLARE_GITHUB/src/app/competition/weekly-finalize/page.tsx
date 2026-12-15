@@ -37,7 +37,6 @@ import {
 import {
   collection,
   doc,
-  getDoc,
   getDocs,
   onSnapshot,
   query,
@@ -76,7 +75,6 @@ import {
   verifyWeeklyDisciplineSignature,
 } from "@/lib/firebase/callables";
 import { firestore } from "@/lib/firebase/client";
-import { getCurrentTeacherContext } from "@/lib/firebase/current-teacher";
 import { cn, formatDate } from "@/lib/utils";
 
 type OptionRow = DocumentData & { id: string; name?: string; code?: string; grade?: number | string; gradeLevel?: number | string; schoolLevel?: string; homeroomTeacherId?: string };
@@ -135,56 +133,7 @@ function WeeklyFinalizeContent() {
   const searchParams = useSearchParams();
   const queryWeekId = searchParams.get("weekId");
   const queryClassId = searchParams.get("classId");
-  const { user, role, claims } = useAuth();
-  const [isCompetitionMember, setIsCompetitionMember] = useState(false);
-  const [userTeacherId, setUserTeacherId] = useState<string>("");
-
-  useEffect(() => {
-    if (!user) {
-      setUserTeacherId("");
-      return;
-    }
-    getCurrentTeacherContext(user.uid)
-      .then((ctx) => setUserTeacherId(ctx.teacherId))
-      .catch(() => {
-        getDoc(doc(firestore, "users", user.uid))
-          .then((snap) => {
-            if (snap.exists() && snap.data()?.teacherId) {
-              setUserTeacherId(snap.data()?.teacherId);
-            }
-          })
-          .catch(() => {});
-      });
-  }, [user]);
-
-  useEffect(() => {
-    if (!user) {
-      setIsCompetitionMember(false);
-      return;
-    }
-    const hasClaim = Boolean(
-      claims?.isCompetitionCommittee ||
-      claims?.isCompetitionHead ||
-      claims?.isDisciplineHead ||
-      ["competition_committee", "competition_head", "discipline_and_competition_head"].includes(claims?.disciplineRole as string)
-    );
-    if (hasClaim) {
-      setIsCompetitionMember(true);
-      return;
-    }
-
-    const q = query(
-      collection(firestore, "disciplineAssignments"),
-      where("userUid", "==", user.uid),
-      where("isActive", "==", true),
-    );
-    getDocs(q).then((snap) => {
-      const match = snap.docs.some((d) =>
-        ["competition_committee", "competition_head", "discipline_and_competition_head"].includes(String(d.data().roleType || ""))
-      );
-      setIsCompetitionMember(match);
-    }).catch(() => setIsCompetitionMember(false));
-  }, [user, claims]);
+  const { user, role } = useAuth();
 
   // Danh mục
   const [schoolYears, setSchoolYears] = useState<OptionRow[]>([]);
@@ -395,39 +344,34 @@ function WeeklyFinalizeContent() {
     return { basePoints, totalPlus, totalMinus, finalScore };
   }, [approvedEntries]);
 
-  const isHomeroomTeacher = useMemo(() => {
-    if (!user || !activeClass?.homeroomTeacherId) return false;
-    return (
-      claims?.teacherId === activeClass.homeroomTeacherId ||
-      userTeacherId === activeClass.homeroomTeacherId
+  const isAssignedSigner = useMemo(() => {
+    return Boolean(
+      user &&
+      signerAssignment &&
+      signerAssignment.assignedSignerUid === user.uid &&
+      signerAssignment.isActive !== false
     );
-  }, [user, activeClass, claims, userTeacherId]);
+  }, [user, signerAssignment]);
 
   // Kiểm tra quyền ký xác nhận của user hiện tại
+  // Chỉ Admin/BGH hoặc người được phân công ký lớp này trong tuần mới có quyền ký
   const canSign = useMemo(() => {
     // Lớp Cấp 1 tạm thời không tham gia thi đua và không cho phép ký
     if (!isCurrentClassSecondary) return false;
     if (!user) return false;
     // Admin hoặc BGH luôn có quyền
     if (role === "admin" || role === "bgh") return true;
-    // Thành viên Ban Thi đua có quyền tổng kết & ký điểm
-    if (isCompetitionMember) return true;
     // Người được phân công ký lớp này trong tuần
-    if (signerAssignment && signerAssignment.assignedSignerUid === user.uid && signerAssignment.isActive !== false) {
-      return true;
-    }
-    // Giáo viên chủ nhiệm của lớp
-    if (isHomeroomTeacher) return true;
+    if (isAssignedSigner) return true;
     return false;
-  }, [user, role, signerAssignment, isCurrentClassSecondary, isCompetitionMember, isHomeroomTeacher]);
+  }, [user, role, isAssignedSigner, isCurrentClassSecondary]);
 
   const userSigningRoleLabel = useMemo(() => {
-    if (role === "admin" || role === "bgh") return "Quản trị viên / BGH";
-    if (isCompetitionMember) return "Thành viên Ban Thi đua";
-    if (signerAssignment && signerAssignment.assignedSignerUid === user?.uid) return "Người được phân công tuần này";
-    if (isHomeroomTeacher) return "Giáo viên chủ nhiệm";
-    return "Giáo viên";
-  }, [role, isCompetitionMember, signerAssignment, user?.uid, isHomeroomTeacher]);
+    if (isAssignedSigner) return "Người được phân công ký tuần này";
+    if (role === "admin") return "Quản trị viên";
+    if (role === "bgh") return "Ban Giám Hiệu (BGH)";
+    return "Không có quyền ký";
+  }, [role, isAssignedSigner]);
 
   // THỰC HIỆN KÝ XÁC NHẬN BẢNG ĐIỂM
   async function handleConfirmSign() {
@@ -711,6 +655,13 @@ function WeeklyFinalizeContent() {
                       <Info className="h-3.5 w-3.5" />
                       Lớp Cấp 1: Chưa áp dụng thi đua và không bắt buộc ký.
                     </span>
+                  ) : !canSign ? (
+                    <span className="text-muted-foreground font-semibold flex items-center gap-1">
+                      <Lock className="h-3.5 w-3.5" />
+                      {signerAssignment?.assignedSignerName && signerAssignment.isActive !== false
+                        ? `Chỉ ${signerAssignment.assignedSignerName} hoặc Admin/BGH mới được ký lớp này trong tuần.`
+                        : "Chưa phân công người ký lớp này trong tuần (hiện chỉ Admin/BGH được ký)."}
+                    </span>
                   ) : pendingEntries.length > 0 ? (
                     <span className="text-amber-600 dark:text-amber-400 font-semibold flex items-center gap-1">
                       <AlertCircle className="h-3.5 w-3.5" />
@@ -743,7 +694,13 @@ function WeeklyFinalizeContent() {
                     size="sm"
                     disabled={!canSign || pendingEntries.length > 0}
                     onClick={() => setIsSignModalOpen(true)}
-                    title={!isCurrentClassSecondary ? "Lớp thuộc Cấp 1 - Tạm thời chưa tham gia thi đua" : undefined}
+                    title={
+                      !isCurrentClassSecondary
+                        ? "Lớp thuộc Cấp 1 - Tạm thời chưa tham gia thi đua"
+                        : !canSign
+                          ? "Chỉ người được phân công ký lớp này trong tuần hoặc Admin/BGH mới được ký"
+                          : undefined
+                    }
                     className={cn(
                       "gap-1.5 text-xs shadow-sm",
                       !isCurrentClassSecondary && "opacity-40 cursor-not-allowed hover:bg-primary"

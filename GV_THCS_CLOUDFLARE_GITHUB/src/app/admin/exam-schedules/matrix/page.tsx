@@ -263,6 +263,7 @@ function ExamMatrixContent() {
                                       <span>{room.roomCode} ({room.physicalRoomName})</span>
                                       <span className="text-[10px] text-muted-foreground font-normal">
                                         {room.studentCount} HS
+                                        {typeof room.averageScoreAvg === "number" ? ` • ĐTB ${room.averageScoreAvg}` : ""}
                                       </span>
                                     </div>
 
@@ -314,6 +315,14 @@ function ExamMatrixContent() {
               <p>Khối: <strong>{selectedRoom.gradeLevel}</strong></p>
               <p>Sĩ số: <strong>{selectedRoom.studentCount} học sinh</strong></p>
               <p>Phòng học: <strong>{selectedRoom.physicalRoomName}</strong></p>
+              {typeof selectedRoom.averageScoreAvg === "number" && (
+                <p>
+                  Điểm TB phòng:{" "}
+                  <strong className="text-emerald-700">
+                    {selectedRoom.averageScoreAvg} ({selectedRoom.averageScoreMin} – {selectedRoom.averageScoreMax})
+                  </strong>
+                </p>
+              )}
             </div>
 
             <div>
