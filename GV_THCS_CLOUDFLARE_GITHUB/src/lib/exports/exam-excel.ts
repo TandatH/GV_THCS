@@ -713,36 +713,68 @@ export async function exportAllExamRoomsExcel(params: {
 
   // SHEET 1: Danh mục tổng hợp tất cả phòng thi
   const wsIndex = wb.addWorksheet("Danh_Muc_Phong");
-  wsIndex.columns = [
-    { key: "stt", width: 6 },
-    { key: "maPhong", width: 14 },
-    { key: "phongHoc", width: 22 },
-    { key: "khoi", width: 10 },
-    { key: "monThi", width: 22 },
-    { key: "ngayThi", width: 14 },
-    { key: "caThi", width: 10 },
-    { key: "siSo", width: 12 },
-    { key: "giamThi", width: 32 },
-  ];
+  const hasScoreColumns = rooms.some((rm) => typeof rm.averageScoreAvg === "number" && Number.isFinite(rm.averageScoreAvg));
+  wsIndex.columns = hasScoreColumns
+    ? [
+        { key: "stt", width: 6 },
+        { key: "maPhong", width: 14 },
+        { key: "phongHoc", width: 22 },
+        { key: "khoi", width: 10 },
+        { key: "monThi", width: 22 },
+        { key: "ngayThi", width: 14 },
+        { key: "caThi", width: 10 },
+        { key: "siSo", width: 10 },
+        { key: "dtbPhong", width: 22 },
+        { key: "giamThi", width: 32 },
+      ]
+    : [
+        { key: "stt", width: 6 },
+        { key: "maPhong", width: 14 },
+        { key: "phongHoc", width: 22 },
+        { key: "khoi", width: 10 },
+        { key: "monThi", width: 22 },
+        { key: "ngayThi", width: 14 },
+        { key: "caThi", width: 10 },
+        { key: "siSo", width: 12 },
+        { key: "giamThi", width: 32 },
+      ];
 
-  const idxR1 = wsIndex.addRow(["TỔNG HỢP DANH MỤC PHÒNG THI TOÀN TRƯỜNG", "", "", "", "", "", "", "", ""]);
+  const totalIndexCols = hasScoreColumns ? 10 : 9;
+  const lastIndexColLetter = hasScoreColumns ? "J" : "I";
+  const idxR1 = wsIndex.addRow([
+    "TỔNG HỢP DANH MỤC PHÒNG THI TOÀN TRƯỜNG",
+    ...Array(totalIndexCols - 1).fill(""),
+  ]);
   idxR1.height = 26;
-  wsIndex.mergeCells("A1:I1");
+  wsIndex.mergeCells(`A1:${lastIndexColLetter}1`);
   const cIdx1 = wsIndex.getCell("A1");
   cIdx1.font = { name: FONT_NAME, size: 15, bold: true, color: { argb: "FF0F172A" } };
   cIdx1.alignment = { vertical: "middle", horizontal: "center" };
 
-  const idxHeaders = [
-    "STT",
-    "MÃ PHÒNG THI",
-    "ĐỊA ĐIỂM",
-    "KHỐI",
-    "MÔN THI",
-    "NGÀY THI",
-    "CA THI",
-    "SĨ SỐ",
-    "CÁN BỘ COI THI",
-  ];
+  const idxHeaders = hasScoreColumns
+    ? [
+        "STT",
+        "MÃ PHÒNG THI",
+        "ĐỊA ĐIỂM",
+        "KHỐI",
+        "MÔN THI",
+        "NGÀY THI",
+        "CA THI",
+        "SĨ SỐ",
+        "ĐTB PHÒNG (MIN–MAX)",
+        "CÁN BỘ COI THI",
+      ]
+    : [
+        "STT",
+        "MÃ PHÒNG THI",
+        "ĐỊA ĐIỂM",
+        "KHỐI",
+        "MÔN THI",
+        "NGÀY THI",
+        "CA THI",
+        "SĨ SỐ",
+        "CÁN BỘ COI THI",
+      ];
   const idxHeaderRow = wsIndex.addRow(idxHeaders);
   idxHeaderRow.height = 28;
   for (let c = 1; c <= idxHeaders.length; c++) {
@@ -763,26 +795,46 @@ export async function exportAllExamRoomsExcel(params: {
       .map((sup) => `${sup.teacherName} (${sup.role === "chief" ? "GT1" : "GT2"})`)
       .join(", ");
     const rmStudents = allStudents.filter((st) => st.examRoomId === rm.id);
+    const scoreText =
+      typeof rm.averageScoreAvg === "number" && Number.isFinite(rm.averageScoreAvg)
+        ? `TB ${rm.averageScoreAvg} (${rm.averageScoreMin}–${rm.averageScoreMax})`
+        : "—";
 
-    const row = wsIndex.addRow([
-      i + 1,
-      rm.roomCode,
-      rm.physicalRoomName || "Phòng học",
-      `Khối ${rm.gradeLevel}`,
-      sub?.subjectName || "—",
-      slot?.date || "—",
-      `Ca ${slot?.shiftNumber || 1}`,
-      rmStudents.length,
-      rmSupervisors || "Chưa phân công",
-    ]);
+    const row = wsIndex.addRow(
+      hasScoreColumns
+        ? [
+            i + 1,
+            rm.roomCode,
+            rm.physicalRoomName || "Phòng học",
+            `Khối ${rm.gradeLevel}`,
+            sub?.subjectName || "—",
+            slot?.date || "—",
+            `Ca ${slot?.shiftNumber || 1}`,
+            rmStudents.length,
+            scoreText,
+            rmSupervisors || "Chưa phân công",
+          ]
+        : [
+            i + 1,
+            rm.roomCode,
+            rm.physicalRoomName || "Phòng học",
+            `Khối ${rm.gradeLevel}`,
+            sub?.subjectName || "—",
+            slot?.date || "—",
+            `Ca ${slot?.shiftNumber || 1}`,
+            rmStudents.length,
+            rmSupervisors || "Chưa phân công",
+          ],
+    );
     row.height = 24;
-    for (let c = 1; c <= 9; c++) {
+    const supervisorColIdx = hasScoreColumns ? 10 : 9;
+    for (let c = 1; c <= totalIndexCols; c++) {
       const cell = row.getCell(c);
       cell.font = { name: FONT_NAME, size: 10.5, bold: c === 2 || c === 8, color: { argb: "FF0F172A" } };
       cell.border = thinBorder;
       cell.alignment = {
         vertical: "middle",
-        horizontal: c === 3 || c === 5 || c === 9 ? "left" : "center",
+        horizontal: c === 3 || c === 5 || c === supervisorColIdx ? "left" : "center",
       };
     }
 

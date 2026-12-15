@@ -553,7 +553,17 @@ export async function deleteExamSession(sessionId: string) {
 
 const generateExamRoomsAndSeatingCallable = callable<
   AllocateStudentsInput,
-  { success: boolean; sessionId: string; totalRooms: number; totalStudentsAssigned: number }
+  {
+    success: boolean;
+    sessionId: string;
+    totalRooms: number;
+    totalStudentsAssigned: number;
+    seatingArrangementType?: string;
+    gradePeriodId?: string;
+    gradePeriodName?: string;
+    studentsWithScoreCount?: number;
+    studentsWithoutScoreCount?: number;
+  }
 >("generateExamRoomsAndSeating");
 
 export async function generateExamRoomsAndSeating(input: AllocateStudentsInput) {
@@ -623,6 +633,52 @@ const deleteExamSubjectCallable = callable<
 
 export async function deleteExamSubject(examSubjectId: string) {
   return (await deleteExamSubjectCallable({ examSubjectId })).data;
+}
+
+export type BatchCreateExamSlotsInput = {
+  sessionId: string;
+  skipDuplicates?: boolean;
+  slots: Array<{
+    name: string;
+    date: string;
+    shiftNumber: number;
+    startTime: string;
+    endTime: string;
+    durationMinutes: number;
+  }>;
+};
+
+const batchCreateExamSlotsCallable = callable<
+  BatchCreateExamSlotsInput,
+  { success: boolean; createdCount: number; skippedCount: number; slotIds: string[] }
+>("batchCreateExamSlots");
+
+export async function batchCreateExamSlots(input: BatchCreateExamSlotsInput) {
+  return (await batchCreateExamSlotsCallable(input)).data;
+}
+
+export type BatchSaveExamSubjectsInput = {
+  sessionId: string;
+  replaceExisting?: boolean;
+  items: Array<{
+    slotId: string;
+    gradeLevel: number;
+    subjectId: string;
+    subjectName: string;
+    subjectCode?: string;
+    durationMinutes: number;
+    paperFormat?: string;
+    roomTypeRequired?: string;
+  }>;
+};
+
+const batchSaveExamSubjectsCallable = callable<
+  BatchSaveExamSubjectsInput,
+  { success: boolean; createdCount: number; updatedCount: number; skippedCount: number }
+>("batchSaveExamSubjects");
+
+export async function batchSaveExamSubjects(input: BatchSaveExamSubjectsInput) {
+  return (await batchSaveExamSubjectsCallable(input)).data;
 }
 
 const finalizeExamDutyToPayrollCallable = callable<
