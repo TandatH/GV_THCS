@@ -1602,6 +1602,23 @@ export const examStudentAttendanceStatuses = [
 ] as const;
 export type ExamStudentAttendanceStatus = (typeof examStudentAttendanceStatuses)[number];
 
+export const manualRoomGroupSchema = z.object({
+  roomLabel: z.string().trim().min(1).max(60),
+  physicalRoomId: z.preprocess((val) => (val === null || val === undefined ? "" : String(val)), z.string().trim().optional().default("")),
+  studentIds: z.array(z.string().trim().min(1)).default([]),
+});
+export type ManualRoomGroup = z.infer<typeof manualRoomGroupSchema>;
+
+export const manualGradeRoomPlanSchema = z.object({
+  gradeLevel: z.number().int().min(1).max(9),
+  rooms: z.array(manualRoomGroupSchema).default([]),
+  updatedAt: z.string().optional(),
+});
+export type ManualGradeRoomPlan = z.infer<typeof manualGradeRoomPlanSchema>;
+
+export const examAllocationModes = ["manual", "auto"] as const;
+export type ExamAllocationMode = (typeof examAllocationModes)[number];
+
 export const examSessionSchema = z.object({
   id: z.preprocess((val) => (val === null || val === "" ? undefined : val), z.string().optional()),
   code: z.string().trim().min(2, "Mã đợt thi tối thiểu 2 ký tự").max(30),
@@ -1631,6 +1648,7 @@ export interface ExamSession extends z.infer<typeof examSessionSchema>, AuditFie
   id: string;
   requiresReallocation?: boolean;
   supervisorWarnings?: string[];
+  manualGradeRoomPlans?: Record<string, ManualGradeRoomPlan>;
   operation?: { kind: string; status: string };
 }
 
@@ -1693,6 +1711,9 @@ export const examRoomSchema = z.object({
   physicalRoomName: z.string().trim().min(1),
   gradeLevel: z.number().int().min(1).max(9),
   studentCount: z.number().int().min(0).default(0),
+  allocationMode: z.enum(examAllocationModes).optional().default("auto"),
+  roomOrderInGrade: z.number().int().min(1).optional(),
+  manualRoomLabel: z.string().trim().max(60).optional().default(""),
   averageScoreMin: z.number().min(0).max(10).nullable().optional(),
   averageScoreMax: z.number().min(0).max(10).nullable().optional(),
   averageScoreAvg: z.number().min(0).max(10).nullable().optional(),
@@ -1989,6 +2010,82 @@ export function allocateExamStudentsToRooms<T extends ExamStudentSortable>(
   return buckets.map((room) =>
     room.sort((a, b) => compareVietnameseNames(String(a.fullName ?? ""), String(b.fullName ?? "")) || a.id.localeCompare(b.id)),
   );
+}
+
+export interface ResolvedExamRoomChunk<T extends ExamStudentSortable> {
+  students: T[];
+  allocationMode: ExamAllocationMode;
+  roomOrderInGrade: number;
+  roomLabel: string;
+  preferredPhysicalRoomId: string;
+}
+
+/**
+ * Priority room allocation for a single grade level:
+ * 1. Manual rooms are preserved FIRST in their exact defined order (and preferred physical room).
+ * 2. Remaining unassigned students are divided automatically in strict sequential order
+ *    according to `arrangementType` (ABC / Class / ĐTB desc / ĐTB asc / Balanced ĐTB).
+ */
+export function resolveGradeExamRoomsWithPriority<T extends ExamStudentSortable>(params: {
+  students: T[];
+  maxPerRoom: number;
+  arrangementType: SeatingArrangementType;
+  mergeRemainder?: boolean;
+  manualPlan?: ManualGradeRoomPlan | null;
+  respectManualPlan?: boolean;
+}): ResolvedExamRoomChunk<T>[] {
+  const {
+    students,
+    maxPerRoom,
+    arrangementType,
+    mergeRemainder = false,
+    manualPlan,
+    respectManualPlan = true,
+  } = params;
+
+  const studentById = new Map<string, T>(students.map((s) => [s.id, s]));
+  const assignedIds = new Set<string>();
+  const resolved: ResolvedExamRoomChunk<T>[] = [];
+
+  // 1. Prioritize manual rooms in their exact user-defined order
+  if (respectManualPlan && manualPlan && Array.isArray(manualPlan.rooms) && manualPlan.rooms.length > 0) {
+    for (const group of manualPlan.rooms) {
+      const groupStudents: T[] = [];
+      for (const sid of group.studentIds ?? []) {
+        if (assignedIds.has(sid)) continue;
+        const st = studentById.get(sid);
+        if (!st) continue;
+        assignedIds.add(sid);
+        groupStudents.push(st);
+      }
+      if (groupStudents.length > 0) {
+        resolved.push({
+          students: groupStudents,
+          allocationMode: "manual",
+          roomOrderInGrade: resolved.length + 1,
+          roomLabel: group.roomLabel?.trim() || `Phòng ${resolved.length + 1}`,
+          preferredPhysicalRoomId: group.physicalRoomId?.trim() || "",
+        });
+      }
+    }
+  }
+
+  // 2. Automatically divide remaining students in strict sequential order
+  const remaining = students.filter((s) => !assignedIds.has(s.id));
+  if (remaining.length > 0) {
+    const autoChunks = allocateExamStudentsToRooms(remaining, maxPerRoom, arrangementType, mergeRemainder);
+    for (const chunk of autoChunks) {
+      resolved.push({
+        students: chunk,
+        allocationMode: "auto",
+        roomOrderInGrade: resolved.length + 1,
+        roomLabel: `Phòng ${resolved.length + 1}`,
+        preferredPhysicalRoomId: "",
+      });
+    }
+  }
+
+  return resolved;
 }
 
 export function summarizeRoomScores(students: Array<{ averageScore?: number | null }>): {

@@ -842,6 +842,24 @@ export declare const examSwapStatuses: readonly ["pending", "approved", "rejecte
 export type ExamSwapStatus = (typeof examSwapStatuses)[number];
 export declare const examStudentAttendanceStatuses: readonly ["present", "absent_with_reason", "absent_without_reason"];
 export type ExamStudentAttendanceStatus = (typeof examStudentAttendanceStatuses)[number];
+export declare const manualRoomGroupSchema: z.ZodObject<{
+    roomLabel: z.ZodString;
+    physicalRoomId: z.ZodPreprocess<z.ZodDefault<z.ZodOptional<z.ZodString>>, unknown>;
+    studentIds: z.ZodDefault<z.ZodArray<z.ZodString>>;
+}, z.core.$strip>;
+export type ManualRoomGroup = z.infer<typeof manualRoomGroupSchema>;
+export declare const manualGradeRoomPlanSchema: z.ZodObject<{
+    gradeLevel: z.ZodNumber;
+    rooms: z.ZodDefault<z.ZodArray<z.ZodObject<{
+        roomLabel: z.ZodString;
+        physicalRoomId: z.ZodPreprocess<z.ZodDefault<z.ZodOptional<z.ZodString>>, unknown>;
+        studentIds: z.ZodDefault<z.ZodArray<z.ZodString>>;
+    }, z.core.$strip>>>;
+    updatedAt: z.ZodOptional<z.ZodString>;
+}, z.core.$strip>;
+export type ManualGradeRoomPlan = z.infer<typeof manualGradeRoomPlanSchema>;
+export declare const examAllocationModes: readonly ["manual", "auto"];
+export type ExamAllocationMode = (typeof examAllocationModes)[number];
 export declare const examSessionSchema: z.ZodObject<{
     id: z.ZodPreprocess<z.ZodOptional<z.ZodString>, unknown>;
     code: z.ZodString;
@@ -887,6 +905,7 @@ export interface ExamSession extends z.infer<typeof examSessionSchema>, AuditFie
     id: string;
     requiresReallocation?: boolean;
     supervisorWarnings?: string[];
+    manualGradeRoomPlans?: Record<string, ManualGradeRoomPlan>;
     operation?: {
         kind: string;
         status: string;
@@ -944,6 +963,12 @@ export declare const examRoomSchema: z.ZodObject<{
     physicalRoomName: z.ZodString;
     gradeLevel: z.ZodNumber;
     studentCount: z.ZodDefault<z.ZodNumber>;
+    allocationMode: z.ZodDefault<z.ZodOptional<z.ZodEnum<{
+        manual: "manual";
+        auto: "auto";
+    }>>>;
+    roomOrderInGrade: z.ZodOptional<z.ZodNumber>;
+    manualRoomLabel: z.ZodDefault<z.ZodOptional<z.ZodString>>;
     averageScoreMin: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
     averageScoreMax: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
     averageScoreAvg: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
@@ -1083,6 +1108,27 @@ export declare function splitExamStudents<T extends {
     classId: string;
 }>(students: T[], maxPerRoom: number, byClass?: boolean, mergeRemainder?: boolean): T[][];
 export declare function allocateExamStudentsToRooms<T extends ExamStudentSortable>(students: T[], maxPerRoom: number, arrangementType: SeatingArrangementType, mergeRemainder?: boolean): T[][];
+export interface ResolvedExamRoomChunk<T extends ExamStudentSortable> {
+    students: T[];
+    allocationMode: ExamAllocationMode;
+    roomOrderInGrade: number;
+    roomLabel: string;
+    preferredPhysicalRoomId: string;
+}
+/**
+ * Priority room allocation for a single grade level:
+ * 1. Manual rooms are preserved FIRST in their exact defined order (and preferred physical room).
+ * 2. Remaining unassigned students are divided automatically in strict sequential order
+ *    according to `arrangementType` (ABC / Class / ĐTB desc / ĐTB asc / Balanced ĐTB).
+ */
+export declare function resolveGradeExamRoomsWithPriority<T extends ExamStudentSortable>(params: {
+    students: T[];
+    maxPerRoom: number;
+    arrangementType: SeatingArrangementType;
+    mergeRemainder?: boolean;
+    manualPlan?: ManualGradeRoomPlan | null;
+    respectManualPlan?: boolean;
+}): ResolvedExamRoomChunk<T>[];
 export declare function summarizeRoomScores(students: Array<{
     averageScore?: number | null;
 }>): {
