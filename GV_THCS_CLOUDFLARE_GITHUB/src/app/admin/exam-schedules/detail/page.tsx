@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
   collection,
   doc,
@@ -31,6 +31,7 @@ import {
   Search,
   Sparkles,
   Trash2,
+  Upload,
   Users,
   UsersRound,
   Wand2,
@@ -71,6 +72,7 @@ import {
 } from "@/components/exam-schedules/quick-schedule-modals";
 import { ManualRoomBuilder } from "@/components/exam-schedules/manual-room-builder";
 import { SeatingConfigPanel } from "@/components/exam-schedules/seating-config-panel";
+import { ExamSupervisorImportModal } from "@/components/exam-schedules/supervisor-import-modal";
 import { RoleGuard } from "@/features/auth/role-guard";
 import {
   assignExamSupervisorManual,
@@ -81,6 +83,7 @@ import {
   deleteExamSubject,
   deleteExamSupervisorAssignment,
   finalizeExamDutyToPayroll,
+  firebaseErrorMessage,
   generateExamRoomsAndSeating,
   moveExamStudentAssignment,
   recordExamDutyAttendance,
@@ -188,6 +191,15 @@ function ExamSessionDetailContent() {
   const [roomSlotFilter, setRoomSlotFilter] = useState<string>("all");
   const [supSearchQuery, setSupSearchQuery] = useState("");
   const [supDateFilter, setSupDateFilter] = useState<string>("all");
+
+  // Supervisor bulk delete & Excel import states
+  const [selectedSupIds, setSelectedSupIds] = useState<Set<string>>(() => new Set());
+  const [bulkDeleteModalOpen, setBulkDeleteModalOpen] = useState(false);
+  const [bulkDeleteScope, setBulkDeleteScope] = useState<"selected" | "filtered" | "all">("selected");
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [bulkDeleteProgress, setBulkDeleteProgress] = useState<{ done: number; total: number } | null>(null);
+  const [supImportModalOpen, setSupImportModalOpen] = useState(false);
+  const selectAllSupRef = useRef<HTMLInputElement>(null);
 
   // 1. Listen to Session Doc
   useEffect(() => {
@@ -723,9 +735,158 @@ function ExamSessionDetailContent() {
     if (!confirm("Bạn có chắc muốn xóa lượt phân công giám thị này?")) return;
     try {
       await deleteExamSupervisorAssignment({ sessionId, assignmentId });
+      setSelectedSupIds((prev) => {
+        if (!prev.has(assignmentId)) return prev;
+        const next = new Set(prev);
+        next.delete(assignmentId);
+        return next;
+      });
       toast.success("Đã xóa lượt phân công giám thị.");
     } catch (err: any) {
       toast.error(err?.message || "Không thể xóa phân công giám thị.");
+    }
+  };
+
+  const sessionLocked = session?.status === "locked" || session?.status === "completed";
+
+  const deletableAllSupervisors = useMemo(
+    () => (sessionLocked ? [] : supervisors.filter((s) => !s.payrollRecorded)),
+    [supervisors, sessionLocked],
+  );
+
+  // Keep selectedSupIds clean when supervisors change
+  useEffect(() => {
+    const validIds = new Set(deletableAllSupervisors.map((s) => s.id));
+    setSelectedSupIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      prev.forEach((id) => {
+        if (validIds.has(id)) next.add(id);
+        else changed = true;
+      });
+      return changed ? next : prev;
+    });
+  }, [deletableAllSupervisors]);
+
+  const toggleSelectSupervisor = (assignmentId: string) => {
+    setSelectedSupIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(assignmentId)) next.delete(assignmentId);
+      else next.add(assignmentId);
+      return next;
+    });
+  };
+
+  const handleOpenBulkDeleteModal = () => {
+    if (sessionLocked) {
+      toast.error("Đợt kiểm tra đã khóa hoặc đã kết thúc, không thể xóa giám thị.");
+      return;
+    }
+    if (deletableAllSupervisors.length === 0) {
+      toast.warning("Không có lượt phân công nào có thể xóa (tất cả đã chốt lương).");
+      return;
+    }
+    setBulkDeleteScope(selectedSupIds.size > 0 ? "selected" : supDateFilter !== "all" || supSearchQuery.trim() ? "filtered" : "all");
+    setBulkDeleteModalOpen(true);
+  };
+
+  const handleConfirmBulkDeleteSupervisors = async (targets: ExamSupervisorAssignment[]) => {
+    if (!sessionId || targets.length === 0) return;
+    setBulkDeleting(true);
+    setBulkDeleteProgress({ done: 0, total: targets.length });
+
+    let deletedCount = 0;
+    const failedMessages: string[] = [];
+
+    try {
+      // Group target duties by examRoomId to avoid concurrent write races on examRooms
+      const targetByRoom = new Map<string, ExamSupervisorAssignment[]>();
+      const noRoomTargets: ExamSupervisorAssignment[] = [];
+      for (const duty of targets) {
+        if (duty.examRoomId) {
+          const list = targetByRoom.get(duty.examRoomId) || [];
+          list.push(duty);
+          targetByRoom.set(duty.examRoomId, list);
+        } else {
+          noRoomTargets.push(duty);
+        }
+      }
+
+      // Map all active duties per room to check if an entire room is being cleared
+      const allByRoom = new Map<string, ExamSupervisorAssignment[]>();
+      for (const sup of supervisors) {
+        if (!sup.examRoomId) continue;
+        const list = allByRoom.get(sup.examRoomId) || [];
+        list.push(sup);
+        allByRoom.set(sup.examRoomId, list);
+      }
+
+      const roomJobs = [...targetByRoom.entries()];
+      let cursor = 0;
+      let done = 0;
+
+      const worker = async () => {
+        while (cursor < roomJobs.length) {
+          const idx = cursor++;
+          const [examRoomId, roomTargets] = roomJobs[idx];
+          const allRoomDuties = allByRoom.get(examRoomId) || [];
+          const deletingEntireRoom =
+            allRoomDuties.length > 0 &&
+            roomTargets.length >= allRoomDuties.length &&
+            allRoomDuties.every((d) => !d.payrollRecorded);
+
+          if (deletingEntireRoom) {
+            try {
+              await assignExamSupervisorManual({ sessionId, examRoomId });
+              deletedCount += roomTargets.length;
+            } catch (err) {
+              failedMessages.push(firebaseErrorMessage(err));
+            }
+            done += roomTargets.length;
+            setBulkDeleteProgress({ done, total: targets.length });
+          } else {
+            for (const duty of roomTargets) {
+              try {
+                await deleteExamSupervisorAssignment({ sessionId, assignmentId: duty.id });
+                deletedCount += 1;
+              } catch (err) {
+                failedMessages.push(`${duty.teacherName}: ${firebaseErrorMessage(err)}`);
+              }
+              done += 1;
+              setBulkDeleteProgress({ done, total: targets.length });
+            }
+          }
+        }
+      };
+
+      const concurrency = Math.min(4, Math.max(1, roomJobs.length));
+      await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
+      for (const duty of noRoomTargets) {
+        try {
+          await deleteExamSupervisorAssignment({ sessionId, assignmentId: duty.id });
+          deletedCount += 1;
+        } catch (err) {
+          failedMessages.push(`${duty.teacherName}: ${firebaseErrorMessage(err)}`);
+        }
+        done += 1;
+        setBulkDeleteProgress({ done, total: targets.length });
+      }
+
+      setSelectedSupIds(new Set());
+      setBulkDeleteModalOpen(false);
+
+      if (deletedCount > 0 && failedMessages.length === 0) {
+        toast.success(`Đã xóa thành công ${deletedCount} lượt phân công giám thị.`);
+      } else if (deletedCount > 0) {
+        toast.warning(`Đã xóa ${deletedCount}/${targets.length} lượt giám thị (${failedMessages.length} lượt lỗi).`);
+      } else {
+        toast.error(failedMessages[0] || "Không thể xóa phân công giám thị.");
+      }
+    } finally {
+      setBulkDeleting(false);
+      setBulkDeleteProgress(null);
     }
   };
 
@@ -812,6 +973,50 @@ function ExamSessionDetailContent() {
       })
       .sort((a, b) => a.date.localeCompare(b.date) || a.shiftNumber - b.shiftNumber || a.teacherName.localeCompare(b.teacherName, "vi"));
   }, [supervisors, supSearchQuery, supDateFilter]);
+
+  const deletableFilteredSupervisors = useMemo(
+    () => (sessionLocked ? [] : filteredSupervisors.filter((s) => !s.payrollRecorded)),
+    [filteredSupervisors, sessionLocked],
+  );
+
+  const selectedFilteredCount = useMemo(
+    () => deletableFilteredSupervisors.filter((s) => selectedSupIds.has(s.id)).length,
+    [deletableFilteredSupervisors, selectedSupIds],
+  );
+
+  const allFilteredSelected =
+    deletableFilteredSupervisors.length > 0 && selectedFilteredCount === deletableFilteredSupervisors.length;
+  const someFilteredSelected =
+    selectedFilteredCount > 0 && selectedFilteredCount < deletableFilteredSupervisors.length;
+
+  useEffect(() => {
+    if (selectAllSupRef.current) {
+      selectAllSupRef.current.indeterminate = someFilteredSelected;
+    }
+  }, [someFilteredSelected]);
+
+  const toggleSelectAllFilteredSupervisors = () => {
+    if (deletableFilteredSupervisors.length === 0) return;
+    setSelectedSupIds((prev) => {
+      const next = new Set(prev);
+      if (allFilteredSelected) {
+        deletableFilteredSupervisors.forEach((s) => next.delete(s.id));
+      } else {
+        deletableFilteredSupervisors.forEach((s) => next.add(s.id));
+      }
+      return next;
+    });
+  };
+
+  const bulkDeleteTargets = useMemo(() => {
+    if (bulkDeleteScope === "selected") {
+      return deletableAllSupervisors.filter((s) => selectedSupIds.has(s.id));
+    }
+    if (bulkDeleteScope === "filtered") {
+      return deletableFilteredSupervisors;
+    }
+    return deletableAllSupervisors;
+  }, [bulkDeleteScope, deletableAllSupervisors, deletableFilteredSupervisors, selectedSupIds]);
 
   const supervisorWorkloadSummary = useMemo(() => {
     const counts = new Map<string, number>();
@@ -1531,11 +1736,20 @@ function ExamSessionDetailContent() {
           {supervisors.length === 0 ? (
             <EmptyState
               title="Chưa phân công giám thị"
-              description="Bấm 'Phân Giám Thị Tự Động' để chạy thuật toán phân bổ giáo viên chống trùng môn, trùng ca và cân bằng số ca coi thi."
+              description="Bấm 'Phân Giám Thị Tự Động' để chạy thuật toán phân bổ giáo viên, hoặc 'Nhập Từ Excel' để tải danh sách giám thị có sẵn."
               action={
-                <Button onClick={handleAssignSupervisors} loading={assigningSup} disabled={rooms.length === 0}>
-                  <UsersRound className="h-4 w-4" /> Phân Giám Thị Tự Động
-                </Button>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <Button onClick={handleAssignSupervisors} loading={assigningSup} disabled={rooms.length === 0 || sessionLocked}>
+                    <UsersRound className="h-4 w-4" /> Phân Giám Thị Tự Động
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    onClick={() => setSupImportModalOpen(true)}
+                    disabled={rooms.length === 0 || sessionLocked}
+                  >
+                    <Upload className="h-4 w-4 text-emerald-600" /> Nhập Từ Excel
+                  </Button>
+                </div>
               }
             />
           ) : (
@@ -1573,22 +1787,105 @@ function ExamSessionDetailContent() {
                   )}
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <Button size="sm" variant="secondary" onClick={handleAssignSupervisors} loading={assigningSup}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setSupImportModalOpen(true)}
+                    disabled={rooms.length === 0 || sessionLocked}
+                    title="Tải mẫu Excel và nhập phân công giám thị hàng loạt"
+                  >
+                    <Upload className="h-3.5 w-3.5 text-emerald-600" /> Nhập Excel
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={selectedSupIds.size > 0 ? "danger" : "secondary"}
+                    className={
+                      selectedSupIds.size === 0
+                        ? "border-rose-200 text-rose-700 hover:bg-rose-50 hover:text-rose-800"
+                        : undefined
+                    }
+                    onClick={handleOpenBulkDeleteModal}
+                    disabled={sessionLocked || deletableAllSupervisors.length === 0}
+                    title="Chọn và xóa hàng loạt lượt phân công giám thị chưa chốt lương"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    {selectedSupIds.size > 0
+                      ? `Xóa đã chọn (${selectedSupIds.size})`
+                      : "Chọn Xóa Hàng Loạt"}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={handleAssignSupervisors}
+                    loading={assigningSup}
+                    disabled={sessionLocked}
+                  >
                     <RefreshCw className="h-3.5 w-3.5" /> Phân Lại Tự Động
                   </Button>
                   {rooms.length > 0 && (
-                    <Button size="sm" variant="secondary" onClick={() => handleOpenAssignSup(rooms[0])}>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => handleOpenAssignSup(rooms[0])}
+                      disabled={sessionLocked}
+                    >
                       <Plus className="h-4 w-4" /> Xếp Theo Phòng
                     </Button>
                   )}
                 </div>
               </div>
 
+              {/* Active Selection Bulk Action Bar */}
+              {selectedSupIds.size > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50/70 px-4 py-2.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-2 text-rose-900">
+                    <span className="font-bold">
+                      Đã chọn {selectedSupIds.size} lượt phân công giám thị
+                    </span>
+                    {!allFilteredSelected && deletableFilteredSupervisors.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={toggleSelectAllFilteredSupervisors}
+                        className="font-semibold text-primary hover:underline"
+                      >
+                        Chọn tất cả {deletableFilteredSupervisors.length} dòng đang lọc
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSupIds(new Set())}
+                      className="font-medium text-muted-foreground hover:text-foreground hover:underline"
+                    >
+                      Bỏ chọn
+                    </button>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    onClick={handleOpenBulkDeleteModal}
+                    disabled={bulkDeleting || sessionLocked}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" /> Xóa {selectedSupIds.size} lượt đã chọn
+                  </Button>
+                </div>
+              )}
+
               <Card className="overflow-x-auto">
                 <table className="w-full text-left text-sm">
                   <thead className="border-b border-border bg-muted/50 text-xs font-semibold uppercase text-muted-foreground">
                     <tr>
+                      <th className="w-10 p-3 text-center">
+                        <input
+                          ref={selectAllSupRef}
+                          type="checkbox"
+                          aria-label="Chọn tất cả giám thị đang hiển thị"
+                          className="h-4 w-4 cursor-pointer rounded border-border text-primary focus:ring-primary disabled:cursor-not-allowed disabled:opacity-40"
+                          checked={allFilteredSelected}
+                          disabled={deletableFilteredSupervisors.length === 0}
+                          onChange={toggleSelectAllFilteredSupervisors}
+                        />
+                      </th>
                       <th className="p-3">Giáo viên</th>
                       <th className="p-3">Mã GV</th>
                       <th className="p-3">Ngày thi</th>
@@ -1603,9 +1900,29 @@ function ExamSessionDetailContent() {
                   <tbody className="divide-y divide-border">
                     {filteredSupervisors.map((sup) => {
                       const room = rooms.find((r) => r.id === sup.examRoomId);
+                      const isLockedDuty = Boolean(sup.payrollRecorded || sessionLocked);
+                      const isSelected = selectedSupIds.has(sup.id);
 
                       return (
-                        <tr key={sup.id} className="hover:bg-muted/30">
+                        <tr
+                          key={sup.id}
+                          className={`hover:bg-muted/30 ${isSelected ? "bg-rose-50/40" : ""}`}
+                        >
+                          <td className="p-3 text-center">
+                            <input
+                              type="checkbox"
+                              aria-label={`Chọn ${sup.teacherName} - ${sup.date} Ca ${sup.shiftNumber}`}
+                              className="h-4 w-4 cursor-pointer rounded border-border text-primary focus:ring-primary disabled:cursor-not-allowed disabled:opacity-35"
+                              checked={isSelected}
+                              disabled={isLockedDuty}
+                              title={
+                                isLockedDuty
+                                  ? "Đã chốt lương hoặc khóa đợt thi, không thể xóa"
+                                  : "Chọn để xóa hàng loạt"
+                              }
+                              onChange={() => toggleSelectSupervisor(sup.id)}
+                            />
+                          </td>
                           <td className="p-3 font-semibold">{sup.teacherName}</td>
                           <td className="p-3 font-mono text-xs">{sup.teacherCode || "—"}</td>
                           <td className="p-3">{sup.date}</td>
@@ -1662,7 +1979,8 @@ function ExamSessionDetailContent() {
                               {room && (
                                 <button
                                   onClick={() => handleOpenAssignSup(room)}
-                                  className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                                  disabled={sessionLocked}
+                                  className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-30"
                                   title="Chỉnh sửa giám thị phòng này"
                                 >
                                   <Pencil className="h-3.5 w-3.5" />
@@ -1670,7 +1988,7 @@ function ExamSessionDetailContent() {
                               )}
                               <button
                                 onClick={() => handleDeleteSupervisorDuty(sup.id)}
-                                disabled={sup.payrollRecorded}
+                                disabled={isLockedDuty}
                                 className="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive disabled:opacity-30"
                                 title="Xóa phân công này"
                               >
@@ -1705,6 +2023,139 @@ function ExamSessionDetailContent() {
         catalogSubjects={catalogSubjects}
         initialSlotId={batchInitialSlotId}
       />
+      <ExamSupervisorImportModal
+        open={supImportModalOpen}
+        onOpenChange={setSupImportModalOpen}
+        session={session}
+        slots={slots}
+        subjects={examSubjects}
+        rooms={rooms}
+        supervisors={supervisors}
+        teachers={teachers as any}
+      />
+
+      {/* Modal Xóa Hàng Loạt Giám Thị */}
+      <Modal
+        open={bulkDeleteModalOpen}
+        onOpenChange={(next) => {
+          if (!bulkDeleting) setBulkDeleteModalOpen(next);
+        }}
+        title="Xóa Hàng Loạt Phân Công Giám Thị"
+        description="Chọn phạm vi lượt phân công giám thị cần xóa. Các lượt đã chốt lương sẽ tự động được giữ lại."
+      >
+        <div className="space-y-4">
+          <div className="space-y-2">
+            {selectedSupIds.size > 0 && (
+              <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-border p-3 text-sm hover:bg-muted/30">
+                <input
+                  type="radio"
+                  name="bulk-delete-scope"
+                  className="mt-1 h-4 w-4 text-primary"
+                  checked={bulkDeleteScope === "selected"}
+                  disabled={bulkDeleting}
+                  onChange={() => setBulkDeleteScope("selected")}
+                />
+                <div>
+                  <p className="font-semibold text-foreground">
+                    Xóa các dòng đã tích chọn ({selectedSupIds.size} lượt)
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    Chỉ xóa đúng những lượt giám thị bạn đã đánh dấu ở bảng.
+                  </p>
+                </div>
+              </label>
+            )}
+
+            {(supDateFilter !== "all" || supSearchQuery.trim() !== "") && (
+              <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-border p-3 text-sm hover:bg-muted/30">
+                <input
+                  type="radio"
+                  name="bulk-delete-scope"
+                  className="mt-1 h-4 w-4 text-primary"
+                  checked={bulkDeleteScope === "filtered"}
+                  disabled={bulkDeleting}
+                  onChange={() => setBulkDeleteScope("filtered")}
+                />
+                <div>
+                  <p className="font-semibold text-foreground">
+                    Xóa theo bộ lọc đang hiển thị ({deletableFilteredSupervisors.length} lượt)
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {supDateFilter !== "all" ? `Ngày ${supDateFilter}` : "Tất cả ngày"}
+                    {supSearchQuery.trim() ? ` • Từ khóa "${supSearchQuery.trim()}"` : ""}
+                  </p>
+                </div>
+              </label>
+            )}
+
+            <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-border p-3 text-sm hover:bg-muted/30">
+              <input
+                type="radio"
+                name="bulk-delete-scope"
+                className="mt-1 h-4 w-4 text-primary"
+                checked={bulkDeleteScope === "all"}
+                disabled={bulkDeleting}
+                onChange={() => setBulkDeleteScope("all")}
+              />
+              <div>
+                <p className="font-semibold text-foreground">
+                  Xóa toàn bộ giám thị chưa chốt lương ({deletableAllSupervisors.length} lượt)
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Làm trống danh sách giám thị đợt này để phân lại tự động hoặc nhập mới từ Excel.
+                </p>
+              </div>
+            </label>
+          </div>
+
+          {supervisors.length > deletableAllSupervisors.length && (
+            <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+              <span>
+                Có {supervisors.length - deletableAllSupervisors.length} lượt đã chốt công lương sẽ được bảo vệ và không bị xóa.
+              </span>
+            </div>
+          )}
+
+          {bulkDeleteProgress && (
+            <div className="space-y-1.5 rounded-xl border border-rose-200 bg-rose-50/70 p-3">
+              <div className="flex items-center justify-between text-xs font-semibold text-rose-900">
+                <span>
+                  Đang xóa ({bulkDeleteProgress.done}/{bulkDeleteProgress.total} lượt)...
+                </span>
+                <span>{Math.round((bulkDeleteProgress.done / bulkDeleteProgress.total) * 100)}%</span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-rose-200">
+                <div
+                  className="h-full rounded-full bg-rose-600 transition-all duration-200"
+                  style={{
+                    width: `${Math.round((bulkDeleteProgress.done / bulkDeleteProgress.total) * 100)}%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              variant="secondary"
+              onClick={() => setBulkDeleteModalOpen(false)}
+              disabled={bulkDeleting}
+            >
+              Hủy
+            </Button>
+            <Button
+              variant="danger"
+              loading={bulkDeleting}
+              disabled={bulkDeleteTargets.length === 0}
+              onClick={() => handleConfirmBulkDeleteSupervisors(bulkDeleteTargets)}
+            >
+              <Trash2 className="h-4 w-4" />
+              Xác Nhận Xóa {bulkDeleteTargets.length} Lượt
+            </Button>
+          </div>
+        </div>
+      </Modal>
 
       {/* Modal Tạo/Sửa 1 Ca thi (Auto-sync time & duration) */}
       <Modal
